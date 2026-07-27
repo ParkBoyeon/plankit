@@ -1,0 +1,276 @@
+
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--font-sans,system-ui,sans-serif)}
+.wrap{display:flex;border-radius:12px;overflow:hidden;border:0.5px solid var(--border);min-height:500px}
+.sidebar{width:155px;background:#1e293b;display:flex;flex-direction:column;flex-shrink:0}
+.sb-logo{padding:18px 14px;display:flex;align-items:center;gap:9px}
+.sb-badge{width:28px;height:28px;border-radius:7px;background:#6366f1;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:500;color:#fff;flex-shrink:0}
+.sb-title{font-size:14px;font-weight:500;color:#f1f5f9}
+.sb-nav{flex:1}
+.nav-btn{display:flex;align-items:center;gap:9px;width:100%;padding:9px 14px;background:transparent;border:none;border-left:2px solid transparent;cursor:pointer;color:#94a3b8;font-size:13px;text-align:left;font-family:inherit}
+.nav-btn.active{background:#334155;border-left-color:#6366f1;color:#f1f5f9}
+.sb-user{padding:14px;border-top:1px solid #334155;display:flex;align-items:center;gap:8px}
+.sb-avatar{width:26px;height:26px;border-radius:50%;background:#6366f1;display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff;font-weight:500;flex-shrink:0}
+.sb-uname{font-size:12px;color:#94a3b8}
+.content{flex:1;min-width:0;padding:20px;background:var(--surface-0,#f8f9fc)}
+.view{display:none}.view.active{display:block}
+h1{font-size:18px;font-weight:500;color:var(--text-primary);margin:0 0 3px}
+h2{font-size:14px;font-weight:500;color:var(--text-primary);margin:0 0 12px}
+.subtitle{font-size:12px;color:var(--text-secondary);margin:0 0 18px}
+.stat-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-bottom:20px}
+.stat-card{background:var(--surface-1);border-radius:var(--radius,8px);padding:13px 11px}
+.stat-row{display:flex;justify-content:space-between;margin-bottom:7px}
+.stat-label{font-size:11px;color:var(--text-secondary)}
+.stat-icon{width:22px;height:22px;border-radius:5px;display:flex;align-items:center;justify-content:center;font-size:13px}
+.stat-val{font-size:20px;font-weight:500;color:var(--text-primary)}
+.card-box{background:var(--surface-2,#fff);border:0.5px solid var(--border);border-radius:12px;padding:16px}
+.task-list{display:flex;flex-direction:column;gap:7px}
+.task-row{display:flex;align-items:center;gap:11px;padding:10px 12px;background:var(--surface-1);border-radius:var(--radius,8px);border-left-width:3px;border-left-style:solid}
+.task-main{flex:1;min-width:0}
+.task-title{font-size:13px;font-weight:500;color:var(--text-primary);margin-bottom:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task-meta{font-size:11px;color:var(--text-muted)}
+.badge{font-size:10px;padding:2px 7px;border-radius:3px;font-weight:500;flex-shrink:0}
+.view-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}
+.add-btn{display:flex;align-items:center;gap:5px;padding:7px 12px;background:#6366f1;color:#fff;border:none;border-radius:var(--radius,8px);font-size:12px;cursor:pointer;font-weight:500;font-family:inherit}
+.proj-grid{display:grid;grid-template-columns:1fr 1fr;gap:11px}
+.proj-card{background:var(--surface-2,#fff);border:0.5px solid var(--border);border-radius:12px;padding:15px 16px;cursor:pointer}
+.proj-head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:13px}
+.proj-name{font-size:14px;font-weight:500;color:var(--text-primary);margin-bottom:3px}
+.proj-date{font-size:11px;color:var(--text-muted)}
+.prog-row{display:flex;justify-content:space-between;margin-bottom:5px}
+.prog-tasks{font-size:11px;color:var(--text-secondary)}
+.prog-pct{font-size:11px;font-weight:500;color:var(--text-primary)}
+.prog-bar{height:5px;background:var(--surface-1);border-radius:3px;overflow:hidden}
+.prog-fill{height:100%;border-radius:3px;transition:width 0.3s}
+.kanban-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:9px}
+.col-head{display:flex;align-items:center;padding:7px 10px;border-radius:var(--radius,8px);margin-bottom:8px}
+.col-label{font-size:12px;font-weight:500}
+.col-count{font-size:11px;margin-left:auto;opacity:0.8}
+.col-tasks{display:flex;flex-direction:column;gap:7px}
+.k-card{background:var(--surface-2,#fff);border:0.5px solid var(--border);border-radius:8px;padding:10px 11px;border-left-width:3px;border-left-style:solid}
+.k-title{font-size:12px;font-weight:500;color:var(--text-primary);margin-bottom:3px;line-height:1.4}
+.k-proj{font-size:11px;color:var(--text-muted);margin-bottom:8px}
+.k-foot{display:flex;justify-content:space-between;align-items:center}
+.move-btn{display:flex;align-items:center;gap:3px;background:none;border:0.5px solid var(--border);border-radius:4px;padding:3px 7px;cursor:pointer;font-size:10px;color:var(--text-secondary);font-family:inherit}
+.done-icon{font-size:13px;color:#22c55e}
+.empty-col{padding:18px 10px;text-align:center;color:var(--text-muted);font-size:11px;border:1px dashed var(--border);border-radius:8px}
+.placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;height:380px;color:var(--text-muted);gap:12px;font-size:13px}
+.placeholder-icon{font-size:34px}
+</style>
+
+<div class="wrap">
+  <div class="sidebar">
+    <div class="sb-logo">
+      <div class="sb-badge">JL</div>
+      <span class="sb-title">Jira Lite</span>
+    </div>
+    <nav class="sb-nav" id="nav"></nav>
+    <div class="sb-user">
+      <div class="sb-avatar">보</div>
+      <span class="sb-uname">보연</span>
+    </div>
+  </div>
+  <div class="content">
+    <div class="view active" id="v-dashboard"></div>
+    <div class="view" id="v-projects"></div>
+    <div class="view" id="v-kanban"></div>
+    <div class="view" id="v-calendar"><div class="placeholder"><span class="placeholder-icon">📅</span>Calendar — Phase 5 구현 예정</div></div>
+    <div class="view" id="v-settings"><div class="placeholder"><span class="placeholder-icon">⚙️</span>Settings — 준비 중</div></div>
+  </div>
+</div>
+
+<script>
+const PROJECTS = [
+  {id:1,name:"Vue Messenger",status:"ACTIVE",start:"07/01",end:"08/01",total:12,done:7},
+  {id:2,name:"Dev Blog",status:"DONE",start:"05/01",end:"06/15",total:8,done:8},
+  {id:3,name:"Personal ERP",status:"READY",start:"08/01",end:"10/01",total:5,done:0},
+  {id:4,name:"Auto Trade",status:"ACTIVE",start:"06/01",end:"09/01",total:20,done:14},
+];
+let tasks = [
+  {id:1,proj:"Vue Messenger",title:"로그인 화면 만들기",status:"TODO",priority:"HIGH",due:"07/30"},
+  {id:2,proj:"Vue Messenger",title:"회원 API 연결",status:"TODO",priority:"MEDIUM",due:"07/28"},
+  {id:3,proj:"Vue Messenger",title:"채팅 UI 개발",status:"DOING",priority:"HIGH",due:"07/25"},
+  {id:4,proj:"Vue Messenger",title:"메시지 전송 기능",status:"DOING",priority:"MEDIUM",due:"07/27"},
+  {id:5,proj:"Vue Messenger",title:"초기 설정",status:"DONE",priority:"LOW",due:"07/05"},
+  {id:6,proj:"Vue Messenger",title:"디자인 시안 확인",status:"DONE",priority:"LOW",due:"07/10"},
+  {id:7,proj:"Auto Trade",title:"매수 신호 로직 수정",status:"DOING",priority:"HIGH",due:"07/28"},
+  {id:8,proj:"Auto Trade",title:"리스크 관리 개선",status:"TODO",priority:"HIGH",due:"08/01"},
+];
+const NEXT = {TODO:"DOING",DOING:"DONE",DONE:"DONE"};
+const PCOL = {HIGH:"#ef4444",MEDIUM:"#f59e0b",LOW:"#22c55e"};
+const SCFG = {
+  TODO:{bg:"var(--surface-1)",col:"var(--text-secondary)"},
+  DOING:{bg:"var(--bg-accent)",col:"var(--text-accent)"},
+  DONE:{bg:"var(--bg-success)",col:"var(--text-success)"},
+};
+const PSCFG = {
+  ACTIVE:{label:"진행중",bg:"var(--bg-accent)",col:"var(--text-accent)"},
+  DONE:{label:"완료",bg:"var(--bg-success)",col:"var(--text-success)"},
+  READY:{label:"준비중",bg:"var(--surface-1)",col:"var(--text-secondary)"},
+};
+const NAV = [
+  {id:"dashboard",label:"Dashboard",icon:"▦"},
+  {id:"projects",label:"Projects",icon:"◫"},
+  {id:"kanban",label:"Kanban",icon:"⊞"},
+  {id:"calendar",label:"Calendar",icon:"▦"},
+  {id:"settings",label:"Settings",icon:"⊙"},
+];
+
+let currentView = "dashboard";
+
+function setView(id) {
+  currentView = id;
+  document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+  document.getElementById("v-" + id).classList.add("active");
+  document.querySelectorAll(".nav-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.id === id);
+  });
+  if (id === "dashboard") renderDash();
+  if (id === "projects") renderProjects();
+  if (id === "kanban") renderKanban();
+}
+
+function renderNav() {
+  const nav = document.getElementById("nav");
+  nav.innerHTML = NAV.map(n => `
+    <button class="nav-btn${n.id===currentView?" active":""}" data-id="${n.id}">${n.label}</button>
+  `).join("");
+  nav.querySelectorAll(".nav-btn").forEach(b => b.addEventListener("click", () => setView(b.dataset.id)));
+}
+
+function badge(text, bg, col) {
+  return `<span class="badge" style="background:${bg};color:${col}">${text}</span>`;
+}
+
+function renderDash() {
+  const doing = tasks.filter(t => t.status === "DOING");
+  const doneCount = tasks.filter(t => t.status === "DONE").length;
+  const pct = Math.round(doneCount / tasks.length * 100);
+  const stats = [
+    {label:"프로젝트",val:PROJECTS.length,c:"#6366f1"},
+    {label:"전체 Task",val:tasks.length,c:"#3b82f6"},
+    {label:"완료율",val:pct+"%",c:"#22c55e"},
+    {label:"진행중",val:doing.length,c:"#f59e0b"},
+  ];
+  const el = document.getElementById("v-dashboard");
+  el.innerHTML = `
+    <h1>Dashboard</h1>
+    <p class="subtitle">2026년 7월 27일</p>
+    <div class="stat-grid">
+      ${stats.map(s=>`
+        <div class="stat-card">
+          <div class="stat-row">
+            <span class="stat-label">${s.label}</span>
+            <div class="stat-icon" style="background:${s.c}22">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="${s.c}"><circle cx="6" cy="6" r="5"/></svg>
+            </div>
+          </div>
+          <div class="stat-val">${s.val}</div>
+        </div>
+      `).join("")}
+    </div>
+    <div class="card-box">
+      <h2>진행중 Task</h2>
+      <div class="task-list">
+        ${doing.map(t=>`
+          <div class="task-row" style="border-left-color:${PCOL[t.priority]}">
+            <div class="task-main">
+              <div class="task-title">${t.title}</div>
+              <div class="task-meta">${t.proj} · 마감 ${t.due}</div>
+            </div>
+            ${badge(t.priority, PCOL[t.priority]+"22", PCOL[t.priority])}
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderProjects() {
+  const el = document.getElementById("v-projects");
+  el.innerHTML = `
+    <div class="view-header">
+      <h1>Projects</h1>
+      <button class="add-btn">+ 새 프로젝트</button>
+    </div>
+    <div class="proj-grid">
+      ${PROJECTS.map(p=>{
+        const pct = p.total>0?Math.round(p.done/p.total*100):0;
+        const st = PSCFG[p.status];
+        const barCol = p.status==="DONE"?"#22c55e":"#6366f1";
+        return `
+          <div class="proj-card">
+            <div class="proj-head">
+              <div>
+                <div class="proj-name">${p.name}</div>
+                <div class="proj-date">${p.start} ~ ${p.end}</div>
+              </div>
+              ${badge(st.label, st.bg, st.col)}
+            </div>
+            <div class="prog-row">
+              <span class="prog-tasks">${p.done}/${p.total} Tasks</span>
+              <span class="prog-pct">${pct}%</span>
+            </div>
+            <div class="prog-bar">
+              <div class="prog-fill" style="width:${pct}%;background:${barCol}"></div>
+            </div>
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+function renderKanban() {
+  const cols = ["TODO","DOING","DONE"];
+  const el = document.getElementById("v-kanban");
+  el.innerHTML = `
+    <div class="view-header">
+      <h1>Kanban Board</h1>
+      <button class="add-btn">+ Task 추가</button>
+    </div>
+    <div class="kanban-grid">
+      ${cols.map(col=>{
+        const colTasks = tasks.filter(t=>t.status===col);
+        const s = SCFG[col];
+        return `
+          <div>
+            <div class="col-head" style="background:${s.bg}">
+              <span class="col-label" style="color:${s.col}">${col}</span>
+              <span class="col-count" style="color:${s.col}">${colTasks.length}</span>
+            </div>
+            <div class="col-tasks">
+              ${colTasks.map(t=>`
+                <div class="k-card" style="border-left-color:${PCOL[t.priority]}">
+                  <div class="k-title">${t.title}</div>
+                  <div class="k-proj">${t.proj}</div>
+                  <div class="k-foot">
+                    ${badge(t.priority, PCOL[t.priority]+"22", PCOL[t.priority])}
+                    ${col!=="DONE"
+                      ? `<button class="move-btn" data-id="${t.id}">${NEXT[col]} →</button>`
+                      : `<span class="done-icon">✓</span>`
+                    }
+                  </div>
+                </div>
+              `).join("")}
+              ${colTasks.length===0?`<div class="empty-col">Task 없음</div>`:""}
+            </div>
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `;
+  el.querySelectorAll(".move-btn").forEach(btn=>{
+    btn.addEventListener("click",()=>{
+      const id = +btn.dataset.id;
+      tasks = tasks.map(t=>t.id===id?{...t,status:NEXT[t.status]}:t);
+      renderKanban();
+    });
+  });
+}
+
+renderNav();
+renderDash();
+renderProjects();
+</script>

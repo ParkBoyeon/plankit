@@ -30,10 +30,7 @@
 
         <div class="flex gap-2 justify-between">
           <button @click="showForm = false" class="border px-4 py-2 rounded text-sm">취소</button>
-          <button
-            @click="saveProject"
-            class="bg-indigo-500 text-white px-4 py-2 rounded text-sm"
-          >
+          <button @click="saveProject" class="bg-indigo-500 text-white px-4 py-2 rounded text-sm">
             저장
           </button>
         </div>
@@ -41,11 +38,11 @@
     </div>
 
     <!--  프로젝트 카드 목록  -->
-    <div class="grid grid-cols-2 gap-4">
+    <div class="flex flex-wrap gap-4">
       <div
         v-for="project in store.projects"
         :key="project.id"
-        class="bg-white rounded-xl border p-4"
+        class="bg-white rounded-xl border p-4 w-64"
       >
         <span
           v-if="project.status === 'ACTIVE'"

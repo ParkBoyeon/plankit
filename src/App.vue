@@ -1,7 +1,7 @@
 <template>
   <div class="flex h-screen bg-gray-50">
     <Sidebar />
-    <main class="flex-1 overflow-y-auto p-9 pl-30 pr-30">
+    <main class="flex-1 overflow-y-auto bg-gray-50 p-9 pl-80 pr-80">
       <RouterView />
     </main>
   </div>

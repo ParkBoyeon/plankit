@@ -2,37 +2,61 @@
   <div class="p-6">
     <!-- 상단 헤더 -->
     <div class="flex justify-between items-center mb-6">
-      <h1 class="text-2xl font-semibold">Projects</h1>
+      <h1 class="text-2xl font-semibold text-gray-800">Projects</h1>
       <button
-        @click="showForm = true"
-        class="bg-indigo-500 text-white px-4 py-2 rounded-lg text-sm"
+        @click="openNewForm"
+        class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium transition-colors cursor-pointer"
       >
         + 새 프로젝트
       </button>
     </div>
 
-    <!-- 추가 폼 -->
-    <div v-show="showForm" class="bg-white border rounded-xl p-4 mb-6">
-      <h2 class="font-semibold mb-4">새 프로젝트</h2>
-      <div class="flex flex-col gap-3">
-        <input
-          v-model="formData.name"
-          placeholder="프로젝트명"
-          class="border rounded px-3 py-2 text-sm"
-        />
-        <input
-          v-model="formData.description"
-          placeholder="설명"
-          class="border rounded px-3 py-2 text-sm"
-        />
-        <input v-model="formData.startDate" type="date" class="border rounded px-3 py-2 text-sm" />
-        <input v-model="formData.endDate" type="date" class="border rounded px-3 py-2 text-sm" />
+    <!-- 추가/수정 모달 -->
+    <div
+      v-if="showForm"
+      class="fixed inset-0 bg-black/40 flex items-start justify-center pt-24 z-50"
+      @click.self="closeForm"
+    >
+      <div class="bg-white border border-gray-200 rounded-xl p-10 w-[36rem] shadow-lg">
+        <h2 class="font-semibold text-xl mb-6 text-gray-800">
+          {{ editingProject ? '프로젝트 수정' : '새 프로젝트' }}
+        </h2>
+        <div class="flex flex-col gap-4">
+          <input
+            v-model="formData.name"
+            placeholder="프로젝트명"
+            class="border border-gray-200 rounded-md px-4 py-3 text-sm bg-gray-50 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+          />
+          <input
+            v-model="formData.description"
+            placeholder="설명"
+            class="border border-gray-200 rounded-md px-4 py-3 text-sm bg-gray-50 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+          />
+          <input
+            v-model="formData.startDate"
+            type="date"
+            class="border border-gray-200 rounded-md px-4 py-3 text-sm bg-gray-50 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+          />
+          <input
+            v-model="formData.endDate"
+            type="date"
+            class="border border-gray-200 rounded-md px-4 py-3 text-sm bg-gray-50 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+          />
 
-        <div class="flex gap-2 justify-between">
-          <button @click="showForm = false" class="border px-4 py-2 rounded text-sm">취소</button>
-          <button @click="saveProject" class="bg-indigo-500 text-white px-4 py-2 rounded text-sm">
-            저장
-          </button>
+          <div class="flex gap-3 justify-between mt-4">
+            <button
+              @click="closeForm"
+              class="border border-gray-200 text-gray-600 px-5 py-2.5 rounded-md text-sm font-medium hover:bg-gray-50 transition-colors cursor-pointer"
+            >
+              취소
+            </button>
+            <button
+              @click="saveProject"
+              class="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-md text-sm font-medium transition-colors cursor-pointer"
+            >
+              저장
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -42,39 +66,41 @@
       <div
         v-for="project in store.projects"
         :key="project.id"
-        class="bg-white rounded-xl border p-4 w-64"
+        class="bg-white border border-gray-200 rounded-xl p-4 w-64"
       >
         <span
           v-if="project.status === 'ACTIVE'"
-          class="text-xs px-2 py-1 rounded-full bg-blue-100 text-blue-600"
+          class="text-xs px-2 py-1 rounded-full bg-blue-100 text-blue-600 font-medium"
         >
           진행중
         </span>
         <span
           v-else-if="project.status === 'DONE'"
-          class="text-xs px-2 py-1 rounded-full bg-green-100 text-green-600"
+          class="text-xs px-2 py-1 rounded-full bg-green-100 text-green-600 font-medium"
         >
           완료
         </span>
-        <span v-else class="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-600">
+        <span v-else class="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-600 font-medium">
           준비중
         </span>
-        <h2 class="font-semibold text-lg">{{ project.name }}</h2>
+        <h2 class="font-semibold text-lg text-gray-800 mt-2">{{ project.name }}</h2>
         <p class="text-gray-500 text-sm">{{ project.description }}</p>
-        <div class="flex justify-between items-end mt-3">
-          <p class="text-sm">{{ project.startDate }} - {{ project.endDate }}</p>
-          <button
-            @click="startEdit(project)"
-            class="text-xs text-indigo-400 hover:text-indigo-600 cursor-pointer"
-          >
-            수정
-          </button>
-          <button
-            @click="store.deleteProject(project.id)"
-            class="text-xs text-red-400 hover:text-red-600 cursor-pointer"
-          >
-            삭제
-          </button>
+        <div class="flex justify-between items-end mt-3 pt-3 border-t border-gray-100">
+          <p class="text-sm text-gray-500">{{ project.startDate }} - {{ project.endDate }}</p>
+          <div class="flex gap-2">
+            <button
+              @click="startEdit(project)"
+              class="text-xs text-blue-500 hover:text-blue-700 cursor-pointer font-medium"
+            >
+              수정
+            </button>
+            <button
+              @click="store.deleteProject(project.id)"
+              class="text-xs text-red-400 hover:text-red-600 cursor-pointer font-medium"
+            >
+              삭제
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -92,19 +118,34 @@ const store = useProjectStore()
 
 const showForm = ref(false) // 폼 보이기/숨기기
 
-const newProject = ref({
-  name: '',
-  description: '',
-  startDate: '',
-  endDate: '',
-})
+function emptyProject() {
+  return {
+    name: '',
+    description: '',
+    startDate: '',
+    endDate: '',
+  }
+}
+
+const newProject = ref(emptyProject())
 
 // func - 프로젝트 추가/수정
 const editingProject = ref<Project | null>(null) // 수정 중인 프로젝트
 
+function openNewForm() {
+  editingProject.value = null
+  newProject.value = emptyProject() // 이전 입력값 초기화
+  showForm.value = true
+}
+
 function startEdit(project: Project) {
   editingProject.value = { ...project } // 기존 데이터 복사해서 폼에 넣기
   showForm.value = true
+}
+
+function closeForm() {
+  editingProject.value = null
+  showForm.value = false
 }
 
 function saveProject() {
@@ -121,6 +162,7 @@ function saveProject() {
       endDate: newProject.value.endDate,
       createdAt: new Date().toISOString(),
     })
+    newProject.value = emptyProject() // 저장 후 입력값 초기화
   }
   showForm.value = false // 폼 닫기
 }

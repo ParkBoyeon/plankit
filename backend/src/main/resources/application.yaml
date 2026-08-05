@@ -1,3 +1,21 @@
 spring:
   application:
-    name: backend
+    name: jira-lite
+
+  datasource:
+    url: jdbc:postgresql://localhost:5434/jira-lite
+    username: postgres
+    password: password123
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: create
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+server:
+  port: 8080

@@ -19,3 +19,10 @@ spring:
 
 server:
   port: 8080
+
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+  type-aliases-package: com.jiralite.backend.domain
+  configuration:
+    map-underscore-to-camel-case: true  # start_date → startDate 자동 변환
+

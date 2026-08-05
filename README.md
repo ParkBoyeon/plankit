@@ -50,6 +50,7 @@ Jira Lite
 ## 실행 방법
 
 ```bash
+cd frontend
 npm install
 npm run dev
 ```
@@ -57,19 +58,21 @@ npm run dev
 ## 프로젝트 구조
 
 ```
-src/
-├── api/
-├── components/
-│   └── Sidebar.vue
-├── views/
-│   ├── Dashboard.vue
-│   ├── Projects.vue
-│   ├── TaskBoard.vue
-│   ├── Calendar.vue
-│   └── Settings.vue
-├── stores/
-│   └── project.ts
-├── router/
-│   └── index.ts
-└── types/
+jira-lite/
+├── frontend/          # Vue 3 프로젝트
+│   └── src/
+│       ├── components/
+│       │   └── Sidebar.vue
+│       ├── views/
+│       │   ├── Dashboard.vue
+│       │   ├── Projects.vue
+│       │   ├── TaskBoard.vue
+│       │   ├── Calendar.vue
+│       │   └── Settings.vue
+│       ├── stores/
+│       │   ├── project.ts
+│       │   └── task.ts
+│       └── router/
+│           └── index.ts
+└── backend/           # Spring Boot 프로젝트 (예정)
 ```

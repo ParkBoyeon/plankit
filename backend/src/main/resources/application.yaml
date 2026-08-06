@@ -8,20 +8,12 @@ spring:
     password: password123
     driver-class-name: org.postgresql.Driver
 
-  jpa:
-    hibernate:
-      ddl-auto: create
-    show-sql: true
-    properties:
-      hibernate:
-        format_sql: true
-        dialect: org.hibernate.dialect.PostgreSQLDialect
-
 server:
-  port: 8080
+  port: 8092
 
 mybatis:
   mapper-locations: classpath:mapper/*.xml
+
   type-aliases-package: com.jiralite.backend.domain
   configuration:
     map-underscore-to-camel-case: true  # start_date → startDate 자동 변환

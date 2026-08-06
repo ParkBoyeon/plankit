@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.jiralite.backend.mapper.ProjectMapper">
+    <select id="findAll" resultType="Project">
+        SELECT
+            ID
+            , NAME
+            , DESCRIPTION
+            , STATUS
+            , START_DATE
+            , END_DATE
+            ,CREATED_AT
+        FROM PROJECTS
+    </select>
+
+    <select id="findById" resultType="Project">
+        SELECT
+            ID
+            , NAME
+            , DESCRIPTION
+            , STATUS
+            , START_DATE
+            , END_DATE
+            ,CREATED_AT
+        FROM PROJECTS
+        WHERE ID = #{id}
+    </select>
+
+    <insert id="insert" parameterType="Project">
+        INSERT INTO projects (
+            NAME, DESCRIPTION, STATUS, START_DATE, END_DATE
+        )
+        VALUES (
+            #{name}, #{description}, #{status}, #{startDate}, #{endDate}
+        )
+    </insert>
+
+    <update id="update" parameterType="Project">
+        UPDATE PROJECTS
+        SET NAME = #{name}
+            , DESCRIPTION = #{description}
+            , STATUS = #{status}
+            , START_DATE = #{startDate}
+            , END_DATE = #{endDate}
+        WHERE ID = #{id}
+    </update>
+
+    <delete id="delete">
+        DELETE FROM PROJECTS
+        WHERE ID = #{id}
+    </delete>
+</mapper>

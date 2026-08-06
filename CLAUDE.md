@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-Jira Lite — a personal project/task management app (simplified Jira). Monorepo with a Vue 3 frontend and a Spring Boot backend that are not yet wired together (see Status below).
+Jira Lite — a personal project/task management app (simplified Jira). Monorepo with a Vue 3 frontend and a Spring Boot + MyBatis backend. The backend REST API (Project and Task CRUD) is implemented; the frontend is not yet wired to call it (see Status below).
 
 ## Commands
 
@@ -25,18 +25,18 @@ npm run format           # prettier --write src/
 ```bash
 cd backend
 docker compose up -d    # starts PostgreSQL on localhost:5434 (db: jira-lite, user: postgres, pw: password123)
-./gradlew bootRun        # Spring Boot app on localhost:8080
+./gradlew bootRun        # Spring Boot app on localhost:8092 (server.port in application.yaml)
 ./gradlew test           # run backend tests
 ./gradlew test --tests "com.jiralite.backend.BackendApplicationTests"   # run a single test class
 ```
 
 ## Architecture
 
-### Status: frontend and backend are not yet connected
+### Status: backend CRUD API exists, frontend not yet wired to it
 
-The frontend currently runs entirely on mock, in-memory data held in Pinia stores (`frontend/src/stores/project.ts`, `frontend/src/stores/task.ts`) — there is no HTTP client wiring to the backend yet. The backend is a Spring Boot skeleton: `BackendApplication.java`, `application.yaml`, and `schema.sql` exist, but there are no controllers, MyBatis mappers, or domain classes yet. When implementing "Phase 6" (API integration) work, both the Pinia store actions and a corresponding backend controller/mapper layer will need to be built out together.
+The frontend currently runs entirely on mock, in-memory data held in Pinia stores (`frontend/src/stores/project.ts`, `frontend/src/stores/task.ts`) — there is no HTTP client wiring to the backend yet (this is "Phase 6" in the README, still unchecked). The backend has full REST CRUD for both `Project` and `Task` (see Backend structure below). When wiring up Phase 6, both the Pinia store actions and the response shape returned by the controllers need to line up — note the backend does not use DTOs yet, so controllers currently return/accept the `domain` objects directly (see the DTO note below).
 
-Note: `application.yaml` currently has both a `mybatis` config block and a leftover `spring.jpa` block (`ddl-auto: create`, Hibernate dialect) even though MyBatis, not JPA/Hibernate, is the declared persistence layer (see `build.gradle` — only `mybatis-spring-boot-starter` is a dependency, no `spring-boot-starter-data-jpa`). Treat the JPA config as stale unless a JPA dependency is intentionally added.
+**Spring Boot version is pinned to 3.5.14 — do not bump to 4.x.** `mybatis-spring-boot-starter:3.0.4` (see `build.gradle`) is not compatible with Spring Boot 4.x's restructured autoconfigure packages: `MybatisAutoConfiguration`'s `@ConditionalOnSingleCandidate(DataSource)` fails to match, so `SqlSessionFactory` never gets created and every `@Mapper` interface fails to resolve as a bean (`NoSuchBeanDefinitionException`). If upgrading Spring Boot is ever necessary, a newer MyBatis starter compatible with Boot 4.x is a prerequisite.
 
 ### Frontend structure
 
@@ -49,7 +49,17 @@ Note: `application.yaml` currently has both a `mybatis` config block and a lefto
 
 ### Backend structure
 
-- Package root: `com.jiralite.backend`.
-- Persistence: MyBatis (mapper XML files expected under `src/main/resources/mapper/*.xml`, per `mybatis.mapper-locations` in `application.yaml`) with `map-underscore-to-camel-case: true`, so DB columns like `start_date` map to Java/JSON `startDate`.
-- `schema.sql` defines `projects` and `tasks` tables (Postgres). `tasks.project_id` is a FK to `projects.id`. Both tables use `status` as a free-form `VARCHAR` with app-level enum values matching the frontend's TypeScript unions above.
-- Lombok is available (`compileOnly`/`annotationProcessor`) for entity/DTO boilerplate.
+- Package root: `com.jiralite.backend`, layered as `controller/` → `service/` → `mapper/` (interfaces only) → `resources/mapper/*.xml` (SQL), with plain DB-row-mapping classes in `domain/`.
+- No interface+impl split for services — `ProjectService`/`TaskService` are concrete `@Service` classes directly (deliberate choice for this project's size; add an interface only if a second implementation is actually needed).
+- **No DTOs yet**: controllers accept/return `domain` objects (`Project`, `Task`) directly via `@RequestBody`/return type. If adding request/response DTOs later, the conversion belongs in the `service` layer.
+- Persistence: MyBatis, not JPA/Hibernate — mapper XML files live under `src/main/resources/mapper/*.xml` (per `mybatis.mapper-locations` in `application.yaml`) with `map-underscore-to-camel-case: true`, so DB columns like `start_date` map to Java/JSON `startDate`. `type-aliases-package: com.jiralite.backend.domain` lets mapper XML use bare class names (`resultType="Project"`) instead of FQNs.
+- Mapper XML files **must use the DTD doctype**, not an XSD `xmlns` attribute — `<mapper xmlns="...">` fails at runtime with a `SAXParseException` inside `SqlSessionFactoryBean`. Always start mapper XML with:
+  ```xml
+  <?xml version="1.0" encoding="UTF-8" ?>
+  <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+  <mapper namespace="com.jiralite.backend.mapper.XxxMapper">
+  ```
+- `@Mapper` interfaces are auto-scanned by `mybatis-spring-boot-starter` from the `@SpringBootApplication` package downward — no `@MapperScan` needed as long as mapper interfaces stay under `com.jiralite.backend`.
+- `schema.sql` defines `projects` and `tasks` tables (Postgres). `tasks.project_id` is a FK to `projects.id`. Both tables use `status`/`priority` as free-form `VARCHAR`, backed by Java enums on the domain side (`ProjectStatus`, `TaskStatus`, `Priority`) — MyBatis maps enum ↔ VARCHAR automatically via `enum.name()`, matching the frontend's TypeScript unions above.
+- Lombok is available (`compileOnly`/`annotationProcessor`) — domain classes use `@Getter @Setter`, not `@Data`.
+- CRUD pattern to follow for any new resource: `domain` class + enum(s) → `Mapper` interface → `Mapper.xml` (`findAll`/`findById`/`insert`/`update`/`delete`) → `Service` (thin delegation) → `RestController` (`@RequestMapping` base path, `@PathVariable`/`@RequestBody` per method). CORS and global exception handling (`@RestControllerAdvice`) are not set up yet.

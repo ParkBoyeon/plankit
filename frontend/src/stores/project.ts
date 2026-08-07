@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import api from '@/lib/api.ts'
 
 /**
  * 인터페이스 영역
@@ -19,44 +20,31 @@ export interface Project {
  */
 export const useProjectStore = defineStore('project', () => {
   // state — 프로젝트 목록 데이터
-  // const projects = ref<Project[]>([])
-  const projects = ref<Project[]>([
-    {
-      id: 1,
-      name: 'Vue Messenger',
-      description: '실시간 채팅 앱',
-      status: 'ACTIVE',
-      startDate: '2026-07-01',
-      endDate: '2026-08-01',
-      createdAt: '2026-07-01',
-    },
-    {
-      id: 2,
-      name: 'Dev Blog',
-      description: '개발 블로그',
-      status: 'DONE',
-      startDate: '2026-05-01',
-      endDate: '2026-06-15',
-      createdAt: '2026-05-01',
-    },
-  ])
+  const projects = ref<Project[]>([])
+
+  // action — 조회
+  async function fetchProjects() {
+    const response = await api.get('/projects')
+    projects.value = response.data
+  }
+
   // action — 추가
-  function addProject(project: Project) {
-    projects.value.push(project)
+  async function addProject(project: Project) {
+    await api.post('/projects', project)
+    await fetchProjects()
   }
 
   // action — 삭제
-  function deleteProject(id: number) {
-    projects.value = projects.value.filter((p) => p.id !== id)
+  async function deleteProject(id: number) {
+    await api.delete(`/projects/${id}`)
+    await fetchProjects()
   }
 
   // action - 수정
-  function updateProject(updated: Project) {
-    const index = projects.value.findIndex(p => p.id === updated.id)
-    if (index !== -1) {
-      projects.value[index] = updated
-    }
+  async function updateProject(updated: Project) {
+    await api.put(`/projects/${updated.id}`, updated)
+    await fetchProjects()
   }
 
-  return { projects, addProject, updateProject, deleteProject }
+  return { projects, fetchProjects, addProject, updateProject, deleteProject }
 })

@@ -95,7 +95,9 @@
             class="bg-white border border-gray-200 rounded-xl p-3"
           >
             <p class="font-medium text-sm text-gray-800">{{ task.title }}</p>
-            <p class="text-xs text-gray-400 mt-1">{{ projectName(task.projectId) }} · {{ task.dueDate }}</p>
+            <p class="text-xs text-gray-400 mt-1">
+              {{ projectName(task.projectId) }} · {{ task.dueDate }}
+            </p>
 
             <span
               class="text-xs px-2 py-1 rounded-full mt-2 inline-block font-medium"
@@ -167,6 +169,9 @@ import { ref, computed } from 'vue'
 import { useTaskStore } from '@/stores/task'
 import type { Task } from '@/stores/task'
 import { useProjectStore } from '@/stores/project'
+import { onMounted } from 'vue'
+
+onMounted(() => store.fetchTasks())
 
 const store = useTaskStore()
 const projectStore = useProjectStore()

@@ -111,6 +111,9 @@
 import { ref, computed } from 'vue'
 import { useProjectStore } from '@/stores/project'
 import type { Project } from '@/stores/project'
+import { onMounted } from 'vue'
+
+onMounted(() => store.fetchProjects())
 
 const formData = computed(() => editingProject.value ?? newProject.value)
 

@@ -45,7 +45,7 @@ Jira Lite
 - [x] Phase 3 - Task CRUD, Kanban Board
 - [x] Phase 4 - Dashboard, Calendar
 - [x] Phase 5 - Spring Boot 프로젝트 뼈대, PostgreSQL 연동
-- [ ] Phase 6 - Frontend ↔ Backend API 연결
+- [x] Phase 6 - Frontend ↔ Backend API 연결
 
 ## 실행 방법
 

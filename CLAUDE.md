@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-Jira Lite — a personal project/task management app (simplified Jira). Monorepo with a Vue 3 frontend and a Spring Boot + MyBatis backend. The backend REST API (Project and Task CRUD) is implemented; the frontend is not yet wired to call it (see Status below).
+Jira Lite — a personal project/task management app (simplified Jira). Monorepo with a Vue 3 frontend and a Spring Boot + MyBatis backend. The backend REST API (Project and Task CRUD) is implemented and the frontend is wired to call it via axios (see Status below).
 
 ## Commands
 
@@ -32,9 +32,9 @@ docker compose up -d    # starts PostgreSQL on localhost:5434 (db: jira-lite, us
 
 ## Architecture
 
-### Status: backend CRUD API exists, frontend not yet wired to it
+### Status: backend CRUD API exists and the frontend is wired to it (Phase 6 done)
 
-The frontend currently runs entirely on mock, in-memory data held in Pinia stores (`frontend/src/stores/project.ts`, `frontend/src/stores/task.ts`) — there is no HTTP client wiring to the backend yet (this is "Phase 6" in the README, still unchecked). The backend has full REST CRUD for both `Project` and `Task` (see Backend structure below). When wiring up Phase 6, both the Pinia store actions and the response shape returned by the controllers need to line up — note the backend does not use DTOs yet, so controllers currently return/accept the `domain` objects directly (see the DTO note below).
+The Pinia stores (`frontend/src/stores/project.ts`, `frontend/src/stores/task.ts`) call the backend REST API through the shared axios client (`frontend/src/lib/api.ts`, `baseURL: http://localhost:8092/api`) instead of seeding mock data — `Projects.vue` and `TaskBoard.vue` trigger the fetch on `onMounted`. The backend has full REST CRUD for both `Project` and `Task` (see Backend structure below), with CORS opened up for the frontend dev origin via `WebConfig`. The backend still does not use DTOs, so controllers return/accept the `domain` objects directly (see the DTO note below) — the store code and component types line up with that shape as-is.
 
 **Spring Boot version is pinned to 3.5.14 — do not bump to 4.x.** `mybatis-spring-boot-starter:3.0.4` (see `build.gradle`) is not compatible with Spring Boot 4.x's restructured autoconfigure packages: `MybatisAutoConfiguration`'s `@ConditionalOnSingleCandidate(DataSource)` fails to match, so `SqlSessionFactory` never gets created and every `@Mapper` interface fails to resolve as a bean (`NoSuchBeanDefinitionException`). If upgrading Spring Boot is ever necessary, a newer MyBatis starter compatible with Boot 4.x is a prerequisite.
 

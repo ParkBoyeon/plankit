@@ -13,6 +13,7 @@
             , END_DATE
             ,CREATED_AT
         FROM PROJECTS
+        ORDER BY START_DATE, END_DATE, CREATED_AT
     </select>
 
     <select id="findById" resultType="Project">

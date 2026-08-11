@@ -32,6 +32,14 @@
             placeholder="설명"
             class="border border-gray-200 rounded-md px-4 py-3 text-sm bg-gray-50 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
           />
+          <select
+            v-model="formData.status"
+            class="border border-gray-200 rounded-md px-4 py-3 text-sm bg-gray-50 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+          >
+            <option value="READY">준비중</option>
+            <option value="ACTIVE">진행중</option>
+            <option value="DONE">완료</option>
+          </select>
           <input
             v-model="formData.startDate"
             type="date"
@@ -61,45 +69,47 @@
       </div>
     </div>
 
-    <!--  프로젝트 카드 목록  -->
-    <div class="flex flex-wrap gap-4">
-      <div
-        v-for="project in store.projects"
-        :key="project.id"
-        class="bg-white border border-gray-200 rounded-xl p-4 w-64"
-      >
-        <span
-          v-if="project.status === 'ACTIVE'"
-          class="text-xs px-2 py-1 rounded-full bg-blue-100 text-blue-600 font-medium"
+    <!-- 3컬럼 그리드 -->
+    <div class="grid grid-cols-3 gap-4">
+      <div v-for="col in columns" :key="col">
+        <!-- 컬럼 헤더 -->
+        <div
+          class="font-semibold text-sm px-3 py-2 rounded-lg mb-3"
+          :class="{
+            'bg-gray-100 text-gray-600': col === 'READY',
+            'bg-blue-100 text-blue-600': col === 'ACTIVE',
+            'bg-green-100 text-green-600': col === 'DONE',
+          }"
         >
-          진행중
-        </span>
-        <span
-          v-else-if="project.status === 'DONE'"
-          class="text-xs px-2 py-1 rounded-full bg-green-100 text-green-600 font-medium"
-        >
-          완료
-        </span>
-        <span v-else class="text-xs px-2 py-1 rounded-full bg-gray-100 text-gray-600 font-medium">
-          준비중
-        </span>
-        <h2 class="font-semibold text-lg text-gray-800 mt-2">{{ project.name }}</h2>
-        <p class="text-gray-500 text-sm">{{ project.description }}</p>
-        <div class="flex justify-between items-end mt-3 pt-3 border-t border-gray-100">
-          <p class="text-sm text-gray-500">{{ project.startDate }} - {{ project.endDate }}</p>
-          <div class="flex gap-2">
-            <button
-              @click="startEdit(project)"
-              class="text-xs text-blue-500 hover:text-blue-700 cursor-pointer font-medium"
-            >
-              수정
-            </button>
-            <button
-              @click="store.deleteProject(project.id)"
-              class="text-xs text-red-400 hover:text-red-600 cursor-pointer font-medium"
-            >
-              삭제
-            </button>
+          {{ col }}
+        </div>
+
+        <!-- 카드 목록 -->
+        <div class="flex flex-col gap-3">
+          <div
+            v-for="project in store.projects.filter((p) => p.status === col)"
+            :key="project.id"
+            class="bg-white border border-gray-200 rounded-xl p-4"
+          >
+            <h2 class="font-semibold text-lg text-gray-800">{{ project.name }}</h2>
+            <p class="text-gray-500 text-sm">{{ project.description }}</p>
+            <div class="flex justify-between items-end mt-3 pt-3 border-t border-gray-100">
+              <p class="text-sm text-gray-500">{{ project.startDate }} - {{ project.endDate }}</p>
+              <div class="flex gap-2">
+                <button
+                  @click="startEdit(project)"
+                  class="text-xs text-blue-500 hover:text-blue-700 cursor-pointer font-medium"
+                >
+                  수정
+                </button>
+                <button
+                  @click="store.deleteProject(project.id)"
+                  class="text-xs text-red-400 hover:text-red-600 cursor-pointer font-medium"
+                >
+                  삭제
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -119,12 +129,15 @@ const formData = computed(() => editingProject.value ?? newProject.value)
 
 const store = useProjectStore()
 
+const columns = ['READY', 'ACTIVE', 'DONE'] as const
+
 const showForm = ref(false) // 폼 보이기/숨기기
 
 function emptyProject() {
   return {
     name: '',
     description: '',
+    status: 'READY' as Project['status'],
     startDate: '',
     endDate: '',
   }
@@ -160,7 +173,7 @@ function saveProject() {
       id: Date.now(),
       name: newProject.value.name,
       description: newProject.value.description,
-      status: 'READY',
+      status: newProject.value.status,
       startDate: newProject.value.startDate,
       endDate: newProject.value.endDate,
       createdAt: new Date().toISOString(),

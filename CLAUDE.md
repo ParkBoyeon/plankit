@@ -63,3 +63,16 @@ The Pinia stores (`frontend/src/stores/project.ts`, `frontend/src/stores/task.ts
 - `schema.sql` defines `projects` and `tasks` tables (Postgres). `tasks.project_id` is a FK to `projects.id`. Both tables use `status`/`priority` as free-form `VARCHAR`, backed by Java enums on the domain side (`ProjectStatus`, `TaskStatus`, `Priority`) — MyBatis maps enum ↔ VARCHAR automatically via `enum.name()`, matching the frontend's TypeScript unions above.
 - Lombok is available (`compileOnly`/`annotationProcessor`) — domain classes use `@Getter @Setter`, not `@Data`.
 - CRUD pattern to follow for any new resource: `domain` class + enum(s) → `Mapper` interface → `Mapper.xml` (`findAll`/`findById`/`insert`/`update`/`delete`) → `Service` (thin delegation) → `RestController` (`@RequestMapping` base path, `@PathVariable`/`@RequestBody` per method). CORS and global exception handling (`@RestControllerAdvice`) are not set up yet.
+
+## Roadmap (post-Phase 6)
+
+Phase 6 (frontend↔backend wiring) is done. Planned order, decided over foundation-first rather than feature-first — new endpoints added in later phases should be built on DTOs/validation/auth from day one instead of retrofitting them afterward:
+
+1. **Backend foundation** — DTO 도입 (controllers currently return/accept `domain` objects directly, see DTO note above), `@RestControllerAdvice` 전역 예외 처리, Validation (`@Valid`), API 응답 형식 통일, DB migration 도구 도입 (Flyway 등, `schema.sql` 수동 관리 대체).
+2. **인증/인가** — 로그인(JWT 등), `User` 도메인 추가, `Project`/`Task`에 소유자 필드, 관리자 role 기반 인가. Schema/엔드포인트가 아직 적을 때 넣는 게 비용이 가장 낮음.
+3. **Phase 7 — Task 고도화** — Task 상세 모달, Task 수정, 검색, 필터, 태그, 마감일, Checklist.
+4. **Phase 8 — Kanban** — Drag & Drop, Task 순서 저장, 상태 변경 API, 필터 연동, 카드 UI 개선.
+5. **Phase 9 — Dashboard** — 완료율, Overdue, 주간 통계, 프로젝트별 통계, 차트, 관리자 전용 통계.
+6. **Phase 10 — 기록/생산성** — Activity Log, 반복 Task, 시간 기록, 주간 회고.
+7. **Phase 11 — UX** — Dark Mode, Command Palette, Toast, Confirm Modal, Loading Skeleton, Empty State, Error State, Keyboard Shortcut. API 스펙이 안정된 뒤에 하는 게 재작업이 적음.
+8. **Backend 품질 마무리** — Pagination, 검색/필터 API 확장, 통합 테스트, Docker로 전체 실행 환경 구성.

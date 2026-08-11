@@ -45,7 +45,8 @@
             DESCRIPTION = #{description},
             STATUS = #{status},
             PRIORITY = #{priority},
-            DUE_DATE = #{dueDate}
+            DUE_DATE = #{dueDate},
+            PROJECT_ID = #{projectId}
         WHERE ID = #{id}
     </update>
 

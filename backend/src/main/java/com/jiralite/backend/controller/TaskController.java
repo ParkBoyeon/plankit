@@ -1,6 +1,6 @@
 package com.jiralite.backend.controller;
-
-import com.jiralite.backend.domain.Task;
+import com.jiralite.backend.dto.TaskRequest;
+import com.jiralite.backend.dto.TaskResponse;
 import com.jiralite.backend.service.TaskService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -14,24 +14,23 @@ public class TaskController {
     private final TaskService taskService;
 
     @GetMapping
-    public List<Task> findAll() {
+    public List<TaskResponse> findAll() {
         return taskService.findAll();
     }
 
     @GetMapping("/{id}")
-    public Task findById(@PathVariable Long id) {
+    public TaskResponse findById(@PathVariable Long id) {
         return taskService.findById(id);
     }
 
     @PostMapping
-    public void insert(@RequestBody Task task) {
-        taskService.insert(task);
+    public void insert(@RequestBody TaskRequest taskRequest) {
+        taskService.insert(taskRequest);
     }
 
     @PutMapping("/{id}")
-    public void update(@PathVariable Long id, @RequestBody Task task) {
-        task.setId(id);
-        taskService.update(task);
+    public void update(@PathVariable Long id, @RequestBody TaskRequest taskRequest) {
+        taskService.update(id, taskRequest);
     }
 
     @DeleteMapping("/{id}")

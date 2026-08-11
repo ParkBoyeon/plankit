@@ -1,6 +1,9 @@
 package com.jiralite.backend.service;
 
 import com.jiralite.backend.domain.Task;
+import com.jiralite.backend.dto.TaskRequest;
+import com.jiralite.backend.dto.TaskResponse;
+import com.jiralite.backend.exception.TaskNotFoundException;
 import com.jiralite.backend.mapper.TaskMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -12,23 +15,39 @@ import java.util.List;
 public class TaskService {
     private final TaskMapper taskMapper;
 
-    public List<Task> findAll(){
-        return taskMapper.findAll();
+    public List<TaskResponse> findAll(){
+        return taskMapper.findAll().stream()
+                .map(TaskResponse::from)
+                .toList();
     }
 
-    public Task findById(Long id){
-        return taskMapper.findById(id);
+    public TaskResponse findById(Long id){
+        Task task = findByIdOrThrow(id);
+        return TaskResponse.from(task);
     }
 
-    public void insert(Task task) {
-        taskMapper.insert(task);
+    public void insert(TaskRequest taskRequest) {
+        taskMapper.insert(taskRequest.toDomain());
     }
 
-    public void update(Task task) {
+    public void update(Long id, TaskRequest taskRequest) {
+        findByIdOrThrow(id);
+
+        Task task = taskRequest.toDomain();
+        task.setId(id);
         taskMapper.update(task);
     }
 
     public void delete(Long id) {
+        findByIdOrThrow(id);
         taskMapper.delete(id);
+    }
+
+    private Task findByIdOrThrow(Long id) {
+        Task task = taskMapper.findById(id);
+        if (task == null) {
+            throw new TaskNotFoundException(id);
+        }
+        return task;
     }
 }

@@ -1,6 +1,7 @@
 package com.jiralite.backend.controller;
 
-import com.jiralite.backend.domain.Project;
+import com.jiralite.backend.dto.ProjectRequest;
+import com.jiralite.backend.dto.ProjectResponse;
 import com.jiralite.backend.service.ProjectService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -14,24 +15,23 @@ public class ProjectController {
     private final ProjectService projectService;
 
     @GetMapping
-    public List<Project> findAll() {
+    public List<ProjectResponse> findAll() {
         return projectService.findAll();
     }
 
     @GetMapping("/{id}")
-    public Project findById(@PathVariable Long id) {
+    public ProjectResponse findById(@PathVariable Long id) {
         return projectService.findById(id);
     }
 
     @PostMapping
-    public void insert(@RequestBody Project project) {
-        projectService.insert(project);
+    public void insert(@RequestBody ProjectRequest projectRequest) {
+        projectService.insert(projectRequest);
     }
 
     @PutMapping("/{id}")
-    public void update(@PathVariable Long id, @RequestBody Project project) {
-        project.setId(id);
-        projectService.update(project);
+    public void update(@PathVariable Long id, @RequestBody ProjectRequest projectRequest) {
+        projectService.update(id, projectRequest);
     }
 
     @DeleteMapping("/{id}")

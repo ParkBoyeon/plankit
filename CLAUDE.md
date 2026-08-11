@@ -2,6 +2,18 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## 절대 규칙
+
+- 작업을 시작하기 전에 반드시 `C:\Users\urp\Documents\dev-docs\PROJECT_ROADMAP.md` 파일을 읽고 참고한다.
+- 이 로드맵은 장기 개발 방향(전체 순서, 현재 Phase, 다음 프로젝트)을 정의한다.
+- 코드/기능 구현 요청이 들어오면:
+  - 로드맵의 "13. 현재 진행 위치"를 확인하여 현재 Phase를 파악한다.
+  - 현재 Phase의 목표와 범위를 벗어나는 기능은 임의로 구현하지 않는다.
+  - 현재 Phase 범위를 넘는 요청은 구현 전에 사용자에게 확인하거나, 다음 Phase로 기록만 해둔다.
+  - 이후 Phase에서 필요할 구조를 고려하되, 아직 필요하지 않은 과도한 추상화는 만들지 않는다.
+  - 인증/인가 도입 이후에는 모든 신규 도메인 기능에서 Ownership과 Role을 고려한다.
+- 로드맵 내용과 충돌하는 결정을 내려야 할 경우, 임의로 진행하지 말고 먼저 사용자에게 확인한다.
+
 ## Project overview
 
 Jira Lite — a personal project/task management app (simplified Jira). Monorepo with a Vue 3 frontend and a Spring Boot + MyBatis backend. The backend REST API (Project and Task CRUD) is implemented and the frontend is wired to call it via axios (see Status below).
@@ -66,13 +78,13 @@ The Pinia stores (`frontend/src/stores/project.ts`, `frontend/src/stores/task.ts
 
 ## Roadmap (post-Phase 6)
 
-Phase 6 (frontend↔backend wiring) is done. Planned order, decided over foundation-first rather than feature-first — new endpoints added in later phases should be built on DTOs/validation/auth from day one instead of retrofitting them afterward:
+Phase 1–6 (see README checklist) are done through frontend↔backend wiring. Remaining phases continue the same numbering — decided foundation-first rather than feature-first, since new endpoints added in later phases should be built on DTOs/validation/auth from day one instead of retrofitting them afterward. Full detail lives in the external roadmap at `Documents/dev-docs/PROJECT_ROADMAP.md` (check it before starting new work — it's the source of truth for the current phase):
 
-1. **Backend foundation** — DTO 도입 (controllers currently return/accept `domain` objects directly, see DTO note above), `@RestControllerAdvice` 전역 예외 처리, Validation (`@Valid`), API 응답 형식 통일, DB migration 도구 도입 (Flyway 등, `schema.sql` 수동 관리 대체).
-2. **인증/인가** — 로그인(JWT 등), `User` 도메인 추가, `Project`/`Task`에 소유자 필드, 관리자 role 기반 인가. Schema/엔드포인트가 아직 적을 때 넣는 게 비용이 가장 낮음.
-3. **Phase 7 — Task 고도화** — Task 상세 모달, Task 수정, 검색, 필터, 태그, 마감일, Checklist.
-4. **Phase 8 — Kanban** — Drag & Drop, Task 순서 저장, 상태 변경 API, 필터 연동, 카드 UI 개선.
-5. **Phase 9 — Dashboard** — 완료율, Overdue, 주간 통계, 프로젝트별 통계, 차트, 관리자 전용 통계.
-6. **Phase 10 — 기록/생산성** — Activity Log, 반복 Task, 시간 기록, 주간 회고.
-7. **Phase 11 — UX** — Dark Mode, Command Palette, Toast, Confirm Modal, Loading Skeleton, Empty State, Error State, Keyboard Shortcut. API 스펙이 안정된 뒤에 하는 게 재작업이 적음.
-8. **Backend 품질 마무리** — Pagination, 검색/필터 API 확장, 통합 테스트, Docker로 전체 실행 환경 구성.
+7. **Backend 기반** ← current phase — DTO 도입 (controllers currently return/accept `domain` objects directly, see DTO note above), `@RestControllerAdvice` 전역 예외 처리, Validation (`@Valid`), API 응답 형식 통일, DB migration 도구 도입 (Flyway 등, `schema.sql` 수동 관리 대체).
+8. **인증/인가** — 로그인(JWT 등), `User` 도메인 추가, `Project`/`Task`에 소유자 필드, 관리자 role 기반 인가. Schema/엔드포인트가 아직 적을 때 넣는 게 비용이 가장 쌈.
+9. **Task 고도화** — Task 상세 모달, Task 수정, 검색, 필터, 태그, 마감일, Checklist.
+10. **Kanban DnD** — Drag & Drop, Task 순서 저장, 상태 변경 API, 필터 연동, 카드 UI 개선.
+11. **Dashboard** — 완료율, Overdue, 주간 통계, 프로젝트별 통계, 차트, 관리자 전용 통계.
+12. **기록/생산성** — Activity Log, 반복 Task, 시간 기록, 주간 회고.
+13. **UX** — Dark Mode, Command Palette, Toast, Confirm Modal, Loading Skeleton, Empty State, Error State, Keyboard Shortcut. API 스펙이 안정된 뒤에 하는 게 재작업이 적음.
+14. **Pagination / Integration Test / Docker** — 목록 API Pagination, 검색/필터 API 확장, 통합 테스트, Docker로 전체 실행 환경 구성.

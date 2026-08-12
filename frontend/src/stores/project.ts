@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import api from '@/lib/api.ts'
+import api, { type ApiResponse } from '@/lib/api.ts'
 
 /**
  * 인터페이스 영역
@@ -24,8 +24,8 @@ export const useProjectStore = defineStore('project', () => {
 
   // action — 조회
   async function fetchProjects() {
-    const response = await api.get('/projects')
-    projects.value = response.data
+    const response = await api.get<ApiResponse<Project[]>>('/projects')
+    projects.value = response.data.data
   }
 
   // action — 추가

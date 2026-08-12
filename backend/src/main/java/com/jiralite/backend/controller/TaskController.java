@@ -1,7 +1,9 @@
 package com.jiralite.backend.controller;
+import com.jiralite.backend.dto.ApiResponse;
 import com.jiralite.backend.dto.TaskRequest;
 import com.jiralite.backend.dto.TaskResponse;
 import com.jiralite.backend.service.TaskService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -14,28 +16,31 @@ public class TaskController {
     private final TaskService taskService;
 
     @GetMapping
-    public List<TaskResponse> findAll() {
-        return taskService.findAll();
+    public ApiResponse<List<TaskResponse>> findAll() {
+        return ApiResponse.success(taskService.findAll());
     }
 
     @GetMapping("/{id}")
-    public TaskResponse findById(@PathVariable Long id) {
-        return taskService.findById(id);
+    public ApiResponse<TaskResponse> findById(@PathVariable Long id) {
+        return ApiResponse.success(taskService.findById(id));
     }
 
     @PostMapping
-    public void insert(@RequestBody TaskRequest taskRequest) {
+    public ApiResponse<Void> insert(@RequestBody @Valid TaskRequest taskRequest) {
         taskService.insert(taskRequest);
+        return ApiResponse.success(null);
     }
 
     @PutMapping("/{id}")
-    public void update(@PathVariable Long id, @RequestBody TaskRequest taskRequest) {
+    public ApiResponse<Void> update(@PathVariable Long id, @RequestBody @Valid TaskRequest taskRequest) {
         taskService.update(id, taskRequest);
+        return ApiResponse.success(null);
     }
 
     @DeleteMapping("/{id}")
-    public void delete(@PathVariable Long id){
+    public ApiResponse<Void> delete(@PathVariable Long id){
         taskService.delete(id);
+        return ApiResponse.success(null);
     }
 
 }

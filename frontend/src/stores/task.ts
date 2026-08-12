@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import api from '@/lib/api.ts'
+import api, { type ApiResponse } from '@/lib/api.ts'
 
 /**
  * 인터페이스 영역
@@ -25,8 +25,8 @@ export const useTaskStore = defineStore('task', () => {
 
   // action — 조회
   async function fetchTasks() {
-    const response = await api.get('/tasks')
-    tasks.value = response.data
+    const response = await api.get<ApiResponse<Task[]>>('/tasks')
+    tasks.value = response.data.data
   }
 
   // actions

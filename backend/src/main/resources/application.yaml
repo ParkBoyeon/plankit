@@ -18,3 +18,10 @@ mybatis:
   configuration:
     map-underscore-to-camel-case: true  # start_date → startDate 자동 변환
 
+logging:
+  level:
+    root: INFO
+    com.jiralite.backend: DEBUG
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%X{requestId:-system}] [%thread] %-5level %logger{36} - %msg%n"
+

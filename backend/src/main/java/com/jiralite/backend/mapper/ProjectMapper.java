@@ -16,4 +16,6 @@ public interface ProjectMapper {
     void update(Project project);
 
     void delete(Long id);
+
+    boolean existsById(Long id);
 }

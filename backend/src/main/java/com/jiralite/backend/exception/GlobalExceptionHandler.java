@@ -3,15 +3,20 @@ package com.jiralite.backend.exception;
 import com.jiralite.backend.dto.ApiResponse;
 import com.jiralite.backend.dto.ErrorResponse.ValidationError;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import com.jiralite.backend.dto.ErrorResponse;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.List;
+
+import static com.jiralite.backend.filter.RequestIdFilter.MDC_KEY;
 
 @Slf4j
 @RestControllerAdvice
@@ -69,6 +74,8 @@ public class GlobalExceptionHandler {
                 "요청 형식이 올바르지 않습니다."
         );
 
+        log.warn("Invalid request body: {}", e.getMessage());
+
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
                 .body(ApiResponse.error(response));
@@ -76,15 +83,48 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleInternalError(Exception e) {
-        ErrorResponse response = ErrorResponse.of(
+        ErrorResponse response = ErrorResponse.internalError(
                 "INTERNAL_ERROR",
-                "서버 오류가 발생했습니다."
+                "서버 오류가 발생했습니다.",
+                MDC.get(MDC_KEY)
         );
 
         log.error("Unhandled exception", e);
 
         return ResponseEntity
                 .status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(ApiResponse.error(response));
+    }
+
+
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResourceFound(NoResourceFoundException e) {
+
+        ErrorResponse response = ErrorResponse.of(
+                "NOT_FOUND",
+                "요청한 경로를 찾을 수 없습니다."
+        );
+
+        log.warn("No resource found: {}", e.getMessage());
+
+        return ResponseEntity
+                .status(HttpStatus.NOT_FOUND)
+                .body(ApiResponse.error(response));
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMethodNotAllowed (HttpRequestMethodNotSupportedException e) {
+
+        ErrorResponse response = ErrorResponse.of(
+                "METHOD_NOT_ALLOWED",
+                "지원하지 않는 요청 메서드입니다."
+        );
+
+        log.warn("Method not supported: {}", e.getMessage());
+
+        return ResponseEntity
+                .status(HttpStatus.METHOD_NOT_ALLOWED)
                 .body(ApiResponse.error(response));
     }
 

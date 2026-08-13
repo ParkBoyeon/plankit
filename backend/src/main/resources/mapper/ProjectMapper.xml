@@ -52,4 +52,12 @@
         DELETE FROM PROJECTS
         WHERE ID = #{id}
     </delete>
+
+    <select id="existsById" resultType="boolean">
+        SELECT EXISTS(
+        SELECT 1
+        FROM PROJECTS
+        WHERE ID = #{id}
+        )
+    </select>
 </mapper>

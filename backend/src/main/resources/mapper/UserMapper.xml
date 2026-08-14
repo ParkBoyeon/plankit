@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.jiralite.backend.mapper.UserMapper">
+
+    <insert id="insert" parameterType="User" useGeneratedKeys="true" keyProperty="id,createdAt" keyColumn="id,created_at">
+        INSERT INTO users (
+            EMAIL, PASSWORD, NAME, ROLE
+        )
+        VALUES (
+            #{email}, #{password}, #{name}, #{role}
+        )
+    </insert>
+
+    <select id="existsByEmail" resultType="boolean">
+        SELECT EXISTS(
+        SELECT 1
+        FROM USERS
+        WHERE EMAIL = #{email}
+        )
+    </select>
+
+</mapper>

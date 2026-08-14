@@ -128,5 +128,18 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.error(response));
     }
 
+    @ExceptionHandler(EmailAlreadyExistsException.class)
+    public ResponseEntity<ApiResponse<Void>> handleEmailAlreadyExists (EmailAlreadyExistsException e) {
+        ErrorResponse response = ErrorResponse.of(
+                "EMAIL_ALREADY_EXISTS",
+                "이미 존재하는 이메일 입니다."
+        );
+
+        log.warn("Already Exists Email: {}", e.getMessage());
+
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(ApiResponse.error(response));
+    }
 
 }

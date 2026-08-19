@@ -1,0 +1,562 @@
+# Current Phase
+
+현재 개발 상태를 관리하는 문서다. 개발이 진행되면 이 문서를 갱신한다.
+
+장기적인 방향과 설계 원칙은 `PROJECT_ROADMAP.md`에 있다. 두 문서의 역할은 다음과 같이 나뉜다.
+
+```text
+PROJECT_ROADMAP.md   장기적인 개발 방향 / 설계 원칙 / 전체 로드맵
+                     현재 상태와 무관하게 유지된다
+
+CURRENT_PHASE.md     현재 프로젝트 / Part / Phase / 완료 / 남은 작업
+                     개발 진행에 따라 계속 변경된다
+```
+
+## 현재 위치
+
+```text
+현재 프로젝트:
+Jira Lite
+
+현재 Part:
+Part A — 핵심 Backend
+
+현재 Phase:
+Phase 2 — 인증 / 인가
+
+이전 Phase:
+Phase 1 — Backend 기반 (완료, 2026-08-14 전환)
+```
+
+## 현재 목표
+
+> 인증되지 않은 요청과 권한 없는 요청을 구분해서 차단할 수 있다.
+
+스키마가 아직 작을 때(`projects` / `tasks` 두 개) User와 권한 구조를 먼저 도입한다. (`PROJECT_ROADMAP.md` §4-A Phase 2 / Phase 2-A)
+
+## 남은 작업
+
+Phase 2 범위. 순서는 로드맵 §4-A Phase 2의 구현 순서를 따른다.
+
+```text
+users 테이블 (V2 Migration)              ✅ 완료
+  ↓
+회원가입 + Password Hash                 ✅ 완료
+  ↓
+로그인 식별자 전환 (V3 Migration)        ✅ 완료 (실제 요청 검증은 남음)
+  ↓
+로그인 → Access Token 발급               ← 다음
+  ↓
+Refresh Token (HttpOnly Cookie)
+  ↓
+Spring Security 설정 / JWT 검증 필터
+  ↓
+Authentication (인증)
+  ↓
+Authorization (Role: USER / ADMIN)
+  ↓
+[Phase 2-A] projects.owner_id (V4 Migration) + Ownership 검사
+```
+
+## Phase 2 진행 상황
+
+### 완료 — `users` 테이블 (`V2__add_users.sql`)
+
+```sql
+id          BIGSERIAL     PRIMARY KEY
+email       VARCHAR(100)  NOT NULL UNIQUE
+password    VARCHAR(100)  NOT NULL
+name        VARCHAR(100)  NOT NULL
+role        VARCHAR(20)   NOT NULL DEFAULT 'USER'
+created_at  TIMESTAMP     NOT NULL DEFAULT NOW()
+```
+
+내린 결정과 근거:
+
+- **`email`에 `UNIQUE` 제약** — 애플리케이션의 사전 조회만으로는 동시 요청에서 중복 가입을 막지 못한다 (Phase 1의 `projectId` TOCTOU와 같은 구조). 정합성을 실제로 보장하는 것은 DB 제약이고, 애플리케이션 검사는 UX용이다. 덤으로 로그인 조회(`WHERE email = ?`)의 인덱스가 된다
+- **이메일 대소문자 — A안: 애플리케이션에서 소문자로 정규화 후 저장**
+    - `UNIQUE`는 대소문자를 구분하므로 `Foo@x.com` / `foo@x.com`이 둘 다 가입된다. 제약만으로는 부족하다
+    - B안(`LOWER(email)` 함수 기반 UNIQUE 인덱스 + 모든 조회에 `LOWER()`)은 우회로가 없다는 장점이 있지만, MyBatis로 SQL을 직접 쓰는 구조에서 조회마다 `LOWER()`를 기억해야 하고 빠뜨리면 조용히 전체 스캔이 된다
+    - **정규화 위치 — Service로 확정.** 이메일을 다루는 규칙은 Service에 둔다
+        - `toDomain()`에 두면 회원가입은 빠뜨릴 수 없지만, 로그인은 `toDomain()`을 거치지 않아 규칙이 두 계층으로 쪼개진다
+        - Service에 두면 회원가입과 로그인이 같은 계층에서 대칭적으로 처리된다
+        - 회원가입과 로그인 **양쪽 모두**에 적용해야 한다. 한쪽만 적용하면 대문자로 가입한 사용자가 로그인에 실패한다
+        - **정규화가 중복 검사보다 먼저다.** 순서가 바뀌면 `Foo@x.com` 조회가 통과한 뒤 `foo@x.com`으로 저장하다 DB UNIQUE 위반 → 500이 된다
+    - 사용자가 입력한 원래 표기는 보존되지 않는다 (A안의 수용한 트레이드오프)
+    - **⚠ V3에서 정책 변경됨** — 정규화(받아서 소문자로 저장)가 아니라 **거부**(대문자가 있으면 400)로 전환했다. 아래 "진행 중 — 로그인 식별자 전환" 참조. 저장 직전 정규화는 안전망으로 남긴다
+- **컬럼명 `password` 유지** — 로드맵 §4-A Phase 2의 User 구조 표기와 일치시켰다. `password_hash`가 "평문 금지"를 이름으로 알려준다는 장점이 있으나, 문서와의 일관성을 택했다
+    - 이 컬럼에는 **BCrypt 해시만 저장한다. 평문은 절대 저장하지 않는다**
+- **`VARCHAR(100)` 근거** — BCrypt 해시 60자 + Spring Security 알고리즘 접두사(`{bcrypt}`) 8자 = 68자. 향후 알고리즘 교체(Argon2 등) 여지를 포함해 100
+    - `VARCHAR(60)`은 함정이다. `DelegatingPasswordEncoder`를 쓰면 접두사 때문에 저장이 실패한다
+- **`role`에 CHECK 제약을 걸지 않았다** — 기존 `status` / `priority`와 동일하게 값 검증은 Java enum + Bean Validation이 담당한다는 프로젝트 기존 결정을 따랐다
+
+검증:
+
+```text
+V1 · V2 모두 type = SQL, success = t                      ✅
+users 인덱스가 users_pkey / users_email_key 두 개뿐        ✅
+```
+
+### 전환 중 겪은 실패 (Flyway 원칙 관련)
+
+```text
+1. 이미 적용된 V1__init.sql의 들여쓰기를 정리 → checksum mismatch로 기동 실패
+   Flyway는 내용이 아니라 파일 전체의 checksum을 본다. 공백 변경도 다른 파일이다
+   대응: 개발 단계이므로 볼륨째 재생성. flyway repair는 쓰지 않았다
+        (repair는 이력이 깨진 것을 고치는 도구지 원칙을 우회하는 도구가 아니다)
+
+2. UNIQUE 제약과 LOWER(email) UNIQUE 인덱스를 둘 다 만듦
+   후자가 전자를 완전히 포함한다 (LOWER가 유일하면 원본도 반드시 유일)
+   → 인덱스 2개의 쓰기 비용만 늘고, 조회가 어느 쪽을 타는지 쿼리 형태에 따라 갈린다
+
+3. 위를 고치면서 UNIQUE만 떼고 인덱스는 남김 → 보장은 사라지고 비용만 남은 최악의 형태
+   이름의 uk_ 접두사까지 남아 "대소문자 무시 유일성이 보장된다"는 오해를 만든다
+   → 삭제
+```
+
+**원칙 정리 — 마이그레이션 수정 가능 시점**
+
+```text
+공유 전 (커밋/푸시 전, 내 개발 DB만)  → 고쳐도 된다. 볼륨 비우고 재적용
+공유 후 (커밋·푸시했거나 배포됨)      → 수정 금지. 새 마이그레이션으로만
+```
+
+원칙의 이유는 "파일을 고치면 안 된다"가 아니라 **"다른 사람의 DB나 운영 DB에 이미 적용된 것을 되돌릴 수 없다"**다. 되돌릴 대상이 없으면 고쳐도 된다. 1분 전에 만든 인덱스를 지우는 V3를 남기는 것보다, 이력이 의미 있는 변경만 담는 편이 낫다.
+
+### 완료 — 회원가입 API (`POST /api/auth/signup`)
+
+```text
+AuthController.signup → UserService.signup → UserMapper.insert
+                        정규화 → 중복검사 → 해싱 → role → insert → UserResponse
+```
+
+구성 요소: `User` / `UserRole` / `UserMapper`(+XML) / `UserRequest` / `UserResponse` / `UserService` / `AuthController` / `EmailAlreadyExistsException` / `PasswordEncoderConfig`
+
+내린 결정과 근거:
+
+- **`spring-security-crypto`만 추가** (스타터 아님) — `spring-boot-starter-security`를 넣으면 즉시 모든 엔드포인트가 401이 되어 기존 Project/Task API가 막힌다. 이 단계에는 `PasswordEncoder`만 필요하므로 인증 흐름 도입과 분리했다. 스타터는 JWT 단계에서 추가한다
+- **`PasswordEncoder`를 `@Bean`으로 분리** (`config/PasswordEncoderConfig`) — 해싱은 보안 정책 결정이지 DTO 변환의 책임이 아니다. DTO는 Spring 관리 대상이 아니라 주입도 받을 수 없다
+    - Service는 `PasswordEncoderConfig`가 아니라 **`PasswordEncoder` 인터페이스**를 주입받는다. 설정 클래스에 의존하면 빈 생성 위치를 옮길 때 Service까지 고쳐야 하고, 테스트에서 빠른 인코더로 교체할 수 없다
+    - `BCryptPasswordEncoder()` 기본 strength 10. 해싱 1회 약 50~100ms — 사람은 못 느끼지만 공격자에겐 치명적인 구간. 조정이 필요하면 고칠 곳은 이 빈 하나뿐이다
+- **`signup()` 하나가 전 과정을 담당** — 정규화 → 중복검사 → 해싱 → role 세팅 → insert → `UserResponse` 반환
+    - `UserResponse` 생성은 반드시 `insert` **다음**이다. 그 전에는 `id`가 null이다
+- **검증 메서드는 `void` + 예외** — `validateEmailNotDuplicated`가 `boolean`을 반환하면 호출부에 `if`가 생기는데, 이 메서드는 `false`를 반환할 수 없어 항상 참인 분기가 된다. 반환값과 예외 두 가지 실패 표현을 섞지 않는다
+- **`role`은 Service에서 명시적으로 `USER` 세팅** — DB의 `DEFAULT 'USER'`에 맡기지 않는다. 회원가입이 어떤 권한을 부여하는지가 SQL이 아니라 Java 코드에 드러나야 하고, 관리자 생성 경로가 생기면 어차피 명시가 필요하다. DB DEFAULT는 안전망으로 남긴다
+- **201 Created + `ApiResponse<UserResponse>`** — 생성 API이므로 201. `ResponseEntity` 대신 `@ResponseStatus(HttpStatus.CREATED)`를 써서 "성공 응답에 `ResponseEntity`를 쓰지 않는다"는 기존 규칙을 지켰다
+    - 201은 관례상 생성된 리소스를 함께 반환한다. body가 비면 클라이언트가 생성된 `id`를 알 방법이 없다
+- **`keyProperty="id,createdAt"` / `keyColumn="id,created_at"`** — `created_at`은 DB가 `DEFAULT NOW()`로 만들므로, 받아오지 않으면 응답에서 null이 된다. 시각의 기준을 DB에 두면서 값도 회수하는 방식을 택했다 (Java에서 시각을 만들면 서버가 여러 대일 때 시계가 어긋난다)
+- **`EmailAlreadyExistsException` → 409** — Phase 1에서 "해당 도메인 예외가 생기는 시점에 추가한다"고 미뤄둔 Conflict가 여기서 실현됐다. 로그는 `WARN` + 메시지만 (클라이언트가 고칠 수 있는 4xx)
+- **저장된 해시에 `{bcrypt}` 접두사가 없다** — `BCryptPasswordEncoder`를 직접 쓰기 때문. 접두사는 `DelegatingPasswordEncoder`를 쓸 때 붙는다. 실제 저장 길이는 60자이고 `VARCHAR(100)`은 여유분이다
+
+**남은 틈 (의도적으로 처리하지 않음)** — 사전 중복검사와 INSERT 사이에 동시 요청이 들어오면 DB `UNIQUE` 위반이 `DataIntegrityViolationException` → 500이 된다. Phase 1의 `projectId` TOCTOU와 같은 판단으로 지금은 두었다. **사전 검사는 UX용이고 정합성을 보장하는 것은 DB 제약이라는 점**만 분명히 해둔다
+
+검증 (실제 요청, 2026-08-14):
+
+```text
+POST /api/auth/signup 정상           → 201, data.id=1, createdAt 채워짐        ✅
+응답 JSON에 password 필드 없음                                                 ✅
+같은 이메일 재시도                    → 409 EMAIL_ALREADY_EXISTS               ✅
+Upper@Example.COM 가입               → DB에 upper@example.com 으로 저장        ✅
+UPPER@example.com 재시도             → 409 (정규화가 중복검사보다 먼저)        ✅
+비밀번호 7자                         → 400 VALIDATION_FAILED, fields=password  ✅
+X-Request-Id 전달                    → 응답 헤더에 동일 값                     ✅
+DB의 password 컬럼                   → $2a$10$ 로 시작하는 60자 해시           ✅
+```
+
+### 완료 — 로그인 식별자 전환 (`V3__add_login_id_and_relax_email.sql`)
+
+로그인 식별자를 `email`에서 별도의 `login_id`로 옮긴다.
+
+**로드맵 변경 기록** (`PROJECT_ROADMAP.md` §2 형식)
+
+```text
+무엇을 바꿨는가   §4-A Phase 2의 User 구조에 loginId 추가.
+                 email은 UNIQUE 해제 + NULL 허용으로 완화
+왜 바꿨는가       이메일이 아니라 별도 아이디로 로그인하는 형태를 택했다
+바꾸지 않았다면   email이 로그인 식별자로 남는다. 기능상 문제는 없었다
+영향             V3 마이그레이션 추가. 회원가입 API에 login_id 입력이 늘고
+                 EmailAlreadyExistsException이 대체된다.
+                 Phase 2-A의 projects.owner_id는 V4로 밀린다
+```
+
+**검토했으나 채택하지 않은 것**
+
+- **PK 컬럼명을 `kid`로 변경** — JOSE/JWT에서 `kid`는 Key ID(서명 키 식별자)로 이미 예약된 이름이다. 하필 JWT를 도입하는 Phase에서 같은 단어가 두 의미로 쓰이면 코드 검색과 대화가 매번 섞인다. PK는 `id` 유지
+- **로그인 아이디 컬럼명을 `id`로** — 다른 테이블은 전부 `id` = PK다. `users`만 의미가 달라지면 `WHERE id = ?`를 볼 때마다 테이블을 확인해야 하고, Phase 2-A의 `projects.owner_id`가 `users.id`가 아닌 값을 참조하게 되어 FK 이름이 거짓말을 한다. 더 위험한 건 V2까지 PK였던 `id`가 V3부터 의미가 뒤집힌다는 점 — 기존 참조가 **에러 없이** 다른 값을 가리킨다
+- **컬럼명 `user_id`** — `project_id` / `owner_id`와 같은 형태라 "users를 가리키는 FK"로 읽힌다. `users` 안에 있으면 자기 참조처럼 보인다. `login_id`가 의도를 정확히 담는다
+- **PK를 난수(UUID)로 변경** — 동기(URL의 순번 노출)는 타당하나, 접근을 막는 것은 Ownership 검사이지 난수가 아니다. 게다가 URL에 실제로 노출되는 건 project/task id이고 사용자 PK는 토큰 `sub`에나 들어가므로, `users`만 바꾸면 비용 대비 실익이 가장 적다. 하려면 세 테이블을 같은 기준으로 가야 하며 이번 단계 목표 밖이다
+
+**마이그레이션 방식 — V2 수정이 아니라 V3 추가**
+
+`origin/main`과 `origin/feat/phase2-auth-signup`이 모두 V2를 포함한 커밋(63422b3)을 가리키고 있었다. 즉 **이미 푸시됨** → 스스로 정한 기준(`공유 후 → 수정 금지`)에 따라 V3.
+
+force push로 되돌릴 수는 있었으나, 그 판단을 시작하면 원칙이 "되돌릴 수 있는가"가 아니라 "귀찮은가"로 바뀐다. 또 이번엔 V3가 학습상으로도 낫다 — 아래 3단계 승격은 Phase 1-B의 학습 항목인 **Backward Compatibility / 배포 순서**가 실제로 발생한 첫 사례이고, 지금까지는 볼륨을 비우는 것으로 피해왔다.
+
+**컬럼 추가의 3단계 승격**
+
+```sql
+ADD COLUMN login_id VARCHAR(30)          -- ① NULL 허용으로 먼저
+UPDATE ... SET login_id = 'user' || id   -- ② 백필
+ALTER COLUMN login_id SET NOT NULL       -- ③ 승격
+ADD CONSTRAINT users_login_id_key UNIQUE (login_id)
+```
+
+- **바로 `NOT NULL`로 추가하면 실패한다.** 기존 행에 채울 값이 없기 때문. 운영에서 컬럼을 추가할 때 항상 부딪히는 벽이고, 해법이 이 3단계다
+- **백필 값은 곧 걸 UNIQUE 제약을 반드시 만족해야 한다.** email의 로컬 파트(`@` 앞)는 충돌 가능성이 있어 쓰지 않았다. PK에서 유도하면(`'user' || id`) 유일성이 구조적으로 보장된다. 백필 값이 애플리케이션의 형식 규칙도 통과해야 한다는 점까지 고려했다
+- **행을 삭제하는 마이그레이션은 만들지 않았다.** 지금은 테스트 계정 3건뿐이라 안전해 보이지만, 그 파일은 영구히 이력에 남고 언젠가 데이터가 있는 DB에서 실행된다
+- **제약 이름을 추측하지 않고 실제 DB에서 확인했다** — V2가 이름을 지정하지 않아 PostgreSQL이 `users_email_key`로 자동 생성한 상태였다. 새로 거는 UNIQUE는 자동 생성 규칙과 같은 형태(`users_login_id_key`)로 **명시**했다
+
+검증 (트랜잭션 안에서 실행 후 ROLLBACK, 실제 데이터 3행 대상):
+
+```text
+6개 문장 모두 성공                                          ✅
+백필 결과 user1 / user2 / user3 — UNIQUE 충돌 없음          ✅
+최종 제약: users_pkey(PK) / users_login_id_key(UNIQUE) 2개  ✅
+users_email_key 제거됨                                      ✅
+```
+
+**적용 완료.** 실제 스키마 확인:
+
+```text
+version 3 · success = t                                        ✅
+login_id  varchar(30)  NOT NULL · users_login_id_key UNIQUE    ✅
+email     varchar(100) nullable · UNIQUE 없음                  ✅
+```
+
+### 적용 중 겪은 실패 — 마이그레이션이 락 대기로 멈춤
+
+```text
+증상   Flyway 로그가 "Migrating schema public to version 3"에서 진행되지 않음.
+       에러도 타임아웃도 없이 그대로 멈춤
+
+원인   DB 툴에서 실행한 select * from users u 가 커밋되지 않은 채 남아
+       idle in transaction 상태로 users 테이블 락을 쥐고 있었다
+       (26분째 열려 있었고 마지막 활동은 6분 전)
+
+왜     단순 SELECT도 ACCESS SHARE 락을 잡는다. 평소엔 누구와도 충돌하지 않지만
+       ALTER TABLE이 요구하는 ACCESS EXCLUSIVE와는 충돌한다.
+       쿼리가 끝나도 커밋/롤백 전까지 락이 유지된다
+
+진단   pg_stat_activity 에서 state = 'idle in transaction' 확인
+       pg_blocking_pids() 로 대기 세션과 차단 세션의 관계를 확인
+
+해결   해당 세션을 커밋/롤백/연결 종료 (pg_terminate_backend 도 가능)
+```
+
+**운영에서 이것이 장애가 되는 이유 — 락 대기는 뒤에 줄을 세운다**
+
+`ALTER TABLE`이 락을 기다리기 시작하면 그 뒤에 오는 **모든** `users` 쿼리가 ALTER 뒤에 줄을 선다. 평범한 SELECT까지 포함해서. 즉 누군가 방치한 `idle in transaction` 하나 때문에 **1초짜리 마이그레이션이 테이블 전체를 정지시킬 수 있다.** 배포 중 서비스가 멈추는 전형적인 원인이다.
+
+대응 (지금 도입하지 않고 기록만 — 로컬 개발 단계에서는 툴을 닫으면 해결된다):
+
+```text
+lock_timeout                          DDL 앞에 걸어 줄을 세우느니 빨리 실패하게 한다
+idle_in_transaction_session_timeout   방치된 트랜잭션을 서버가 정리한다
+```
+
+`PROJECT_ROADMAP.md` §4-A Phase 1-B의 학습 항목 "Migration 실패와 복구 / 배포 순서"에 해당하는 사례다.
+
+**따라오는 코드 변경 (완료)**
+
+- `EmailAlreadyExistsException`이 **할 일을 잃는다.** email에 UNIQUE가 없으면 중복을 검사할 근거가 없고, 검사하면서 DB는 허용하는 것은 모순이다. `login_id` 중복용 예외로 대체한다. 409 CONFLICT 매핑과 "사전 검사는 UX용, 정합성은 DB 제약"이라는 판단은 그대로 재사용된다
+- `User.loginId`, `UserMapper`의 `existsByEmail` → `existsByLoginId` / `findByLoginId`, `SignupRequest`에 loginId 추가
+- **`login_id` 형식 — 영문 소문자 + 숫자, 4~30자** (상한은 컬럼 `VARCHAR(30)`과 일치시킨다)
+    - `@Size(min = 4, max = 30)`과 `@Pattern("^[a-z0-9]+$")`을 **분리한다.** 하나의 정규식(`^[a-z0-9]{4,30}$`)으로 합치면 3자를 입력했을 때도 "형식이 올바르지 않습니다"만 나가서 무엇이 틀렸는지 알 수 없다. 길이와 문자 종류는 서로 다른 실패다
+    - 백필 값 `user1` / `user2` / `user3`이 이 규칙을 만족한다 (소문자+숫자, 5자). 마이그레이션이 애플리케이션 규칙으로 만들 수 없는 값을 남기지 않는다는 조건을 충족
+- **email의 대문자 거부는 `@Email`만으로 되지 않는다.** `@Email`은 대소문자를 문제 삼지 않으므로 제약을 하나 더 걸어야 한다
+
+**대소문자 정책 — 정규화에서 거부로 변경**
+
+`UNIQUE`는 대소문자를 구분하므로 `Boyeon` / `boyeon`이 둘 다 가입되는 문제는 그대로다. 이번에는 정규화가 아니라 **입력 자체를 거부**하는 방식으로 막는다.
+
+```text
+회원가입   login_id / email 에 대문자가 있으면 400 (형식 위반)
+로그인     입력을 소문자로 정규화한 뒤 조회 — 대문자를 이유로 400을 내지 않는다
+```
+
+- **로그인에서는 거부하지 않는다.** 형식 규칙은 생성 시점의 정책이지 인증 시점의 정책이 아니다. 로그인에도 걸면 Caps Lock이 켜진 사용자가 401이 아니라 400 `VALIDATION_FAILED`를 받는다. 로그인 DTO를 따로 만들기로 한 것과 같은 이유
+- **"대문자를 못 만드니 로그인 정규화도 불필요"는 오답이다.** 저장된 값이 전부 소문자인 것과, 입력을 소문자로 바꿔 조회하는 것은 별개다. 정규화를 빼면 Caps Lock 사용자는 영영 로그인하지 못한다
+- **email까지 거부로 간 것은 인지하고 내린 결정이다.** 모바일 키보드의 자동 대문자 때문에 정상적인 이메일이 400을 받는 경우가 생기고, 주요 메일 제공자는 대소문자를 구분하지 않으므로 사용자가 겪어본 적 없는 동작이다. 완화책으로 **프론트 입력창에 `autocapitalize="none"` / `autocorrect="off"` / `spellcheck="false"`를 적용**한다 (Part B의 UX 단계가 아니라 로그인·회원가입 화면을 만들 때 함께)
+- 저장 직전 정규화는 남겨둔다. 검증을 통과한 값에는 no-op이지만, 검증이 바뀌거나 우회되는 경로가 생겼을 때의 안전망이다
+
+**V2 검증 기록 중 이 변경으로 무효가 된 항목** — 아래 두 줄은 "정규화" 정책 기준의 기록이다. V3 적용 후 "거부" 기준으로 재검증해야 한다.
+
+```text
+Upper@Example.COM 가입   → 저장 ✅   →  이제 400을 기대한다
+UPPER@example.com 재시도 → 409  ✅   →  이제 400을 기대한다 (409에 도달하지 않는다)
+```
+
+**email UNIQUE 제거로 포기한 것 (인지하고 수용)**
+
+"이 이메일의 계정"을 특정할 수 없게 된다. 비밀번호 찾기 / 이메일 인증 / 계정 복구가 이 전제 위에 서 있으므로, 해당 기능을 만들 때 다시 설계해야 한다. 또한 email 소문자 정규화의 목적이 "중복 방지"에서 "조회 일관성"으로 바뀌고, UNIQUE가 제공하던 email 조회 인덱스도 사라진다.
+
+### 확정 — 로그인 / Access Token 설계 (구현 전)
+
+구현 전에 내린 결정이다. 코드는 아직 없다.
+
+- **`sub` = PK `id`** — email이나 login_id는 변경 가능한 값이라 토큰이 가리키는 대상이 사라질 수 있다. PK는 불변. 단 JWT 스펙상 `sub`는 문자열이므로 변환이 양쪽에 생기고, **파싱 실패도 "잘못된 토큰"으로 처리**해야 한다
+- **`role`을 토큰에 넣지 않고 매 요청 DB 조회** — 비용은 늘지만 탈퇴/권한강등이 즉시 반영된다. 토큰 무효화 문제를 애초에 만들지 않는 선택. 결과적으로 토큰에는 `sub` + `exp`만 담는다 (email / name도 넣지 않는다)
+    - JWT는 **서명된 것이지 암호화된 것이 아니다.** payload는 누구나 디코딩해 읽는다
+- **TTL 30분**, HS256(대칭키). 검증자와 발급자가 분리될 때 의미가 생기는 RS256은 API Gateway 단계의 이야기다
+    - **키가 설정되지 않으면 기동 실패(fail fast).** 랜덤 키 자동 생성은 재시작마다 기존 토큰을 무효화하면서 원인을 숨긴다. Flyway `baseline-on-migrate`에서 얻은 교훈과 같다 — "기동 실패는 신호다. 그 신호를 끄는 옵션을 켜두지 않는다"
+- **Access Token은 응답 body → 프론트 메모리(Pinia), Refresh Token은 HttpOnly Cookie**
+    - **Refresh는 이번 단계에서 하지 않고 바로 다음 작업으로 분리한다.** Access Token 발급이 검증되지 않은 상태에서 갱신 흐름을 얹으면 문제가 생겼을 때 원인 분리가 안 된다 (로드맵 §2)
+    - Refresh 도입 시 딸려오는 것: 저장 테이블(V4 이후), 회전과 재사용 탐지, `/api/auth/refresh`, 로그아웃, `allowCredentials` / 쿠키 `Path` 스코프 / `SameSite` / CSRF 검토
+- **로그인 요청 DTO를 새로 만든다.** 기존 `UserRequest` → `SignupRequest` 리네이밍
+    - 재사용하면 회원가입의 `@Size(min=8)`이 로그인에도 걸린다. 비밀번호 정책을 강화한 순간 기존 사용자가 **401이 아니라 400**을 받는다. 정책은 가입 시점의 규칙인데 인증 시점에 적용되는 셈. 로그인은 `@NotBlank` 정도면 충분하다
+- **응답은 토큰만.** 사용자 정보를 함께 주면 프론트가 편하지만 "내 정보" API가 아직 없다. 필요해지는 시점에 추가한다 (§9)
+    - 상태 코드는 **200**. 리소스를 생성한 것이 아니라 자격 증명을 교환했다
+- **실패 예외는 하나** (`InvalidCredentialsException` 등) → 401 `INVALID_CREDENTIALS`
+    - "사용자 없음"과 "비밀번호 틀림"을 구분해 응답하면 로그인 API가 **계정 존재 여부 확인 도구**가 된다 (User Enumeration)
+    - 예외를 둘로 나누고 핸들러에서 같은 응답을 줄 수도 있지만, 나뉘어 있으면 언젠가 누군가 "UX 개선"으로 메시지를 다르게 만든다. 하나면 구조적으로 불가능하다. `validateEmailNotDuplicated`를 `void` + 예외로 만든 것과 같은 판단
+    - 401은 "인증되지 않음", 403은 "인증은 됐으나 권한 없음". 이름과 달리 로그인 실패는 401이다
+    - **타이밍 공격 방어(사용자 없을 때도 더미 해시 비교)는 하지 않는다.** 응답 시간 차이로 계정 존재가 샐 수 있으나 지금 우선순위가 아니다
+- **실패 로그에 `login_id`를 남긴다** — 무차별 대입 탐지와 지원 대응에 쓴다. email과 달리 사용자가 공개를 전제로 만드는 값이라 PII 부담이 작다
+    - 평문 비밀번호 / 비밀번호 해시 / 발급된 토큰은 **절대 남기지 않는다**
+    - 4xx이므로 `WARN` + 메시지만, 스택트레이스 없음 (기존 정책 유지). 4xx 응답 body에 `requestId`를 넣지 않는 규칙도 그대로
+- **401을 만드는 경로가 곧 두 개가 된다** — 로그인 실패는 Service → `GlobalExceptionHandler`를 정상적으로 타지만, 다음 단계의 "토큰 없음/만료"는 필터 단계라 Advice를 타지 않는다. 두 경로가 같은 `{success, data, error}` 봉투를 만들어야 하므로, 봉투 조립부를 재사용 가능한 형태로 둔다 (단, `AuthenticationEntryPoint`를 지금 미리 만들지는 않는다)
+- **`spring-boot-starter-security`는 여전히 추가하지 않는다.** 넣는 순간 기존 Project/Task API가 전부 401이 된다. 이번 단계에 필요한 것은 JWT 생성 라이브러리뿐이고, 스타터는 검증 필터 단계에서 추가한다
+- **로그인 실패 횟수 제한 / 계정 잠금은 범위 밖** — 상태 저장이 필요해 단일 인스턴스 전제가 깨진다. TODO
+
+### Phase 1에서 미룬 항목 중 이 Phase에서 처리할 것
+
+- `GlobalExceptionHandler`에 Unauthorized(401) / Forbidden(403) 추가
+    - Spring Security의 인증/인가 실패는 필터 단계에서 발생해 `@RestControllerAdvice`를 타지 않는다. `AuthenticationEntryPoint` / `AccessDeniedHandler`로 `{success, data, error}` 봉투를 맞추는 설계가 필요하다
+- `RequestIdFilter`의 `@Order`가 Spring Security 기본값(-100)보다 앞이라는 전제를 실제 401 응답으로 검증한다 (Phase 1에서 미리 대비해 둔 항목)
+- `AccessLogFilter`가 로그인 요청의 body / query string을 남기지 않는다는 전제를 실제 로그로 검증한다
+
+## Phase 1 완료 기록 (Backend 기반)
+
+**완료.** 아래는 Phase 1에서 내린 결정과 그 근거다. 이후 Phase에서 같은 판단을 반복하지 않기 위해 남긴다.
+
+- DTO — Request / Response 분리, `toDomain()` / `from()` 변환은 DTO가 담당
+- Validation — Project / Task Request에 Bean Validation 적용
+    - `@NotNull` / `@NotBlank` / `@Size` (길이 상한은 DB 컬럼과 일치)
+    - `@AssertTrue` 메서드로 `startDate` ~ `endDate` 교차 검증
+    - Controller의 `@RequestBody`에 `@Valid`
+- 전역 예외 처리 — `GlobalExceptionHandler` (`@RestControllerAdvice`)
+    - `PROJECT_NOT_FOUND` / `TASK_NOT_FOUND` → 404
+    - `VALIDATION_FAILED` → 400, 실패한 필드 목록을 `fields`에 포함
+    - `INVALID_REQUEST` → 400, 역직렬화 실패 (enum·날짜·JSON 문법)
+    - `INTERNAL_ERROR` → 500, 응답에는 고정 문구만 내보내고 스택트레이스는 로그에만
+    - 오류 응답 형식을 `ErrorResponse(code, message, fields)` 하나로 통일
+    - Unauthorized / Forbidden은 Phase 2, Conflict는 해당 도메인 예외가 생기는 시점에 추가
+- `{success, data, error}` 응답 형식 통일
+    - `ApiResponse<T>` (`success` / `data` / `error`), 팩토리는 `success(data)` / `error(errorResponse)`
+    - Controller 10개가 `ApiResponse<T>`를 직접 반환. 성공은 200이므로 `ResponseEntity`를 쓰지 않는다
+    - `GlobalExceptionHandler`는 상태 코드를 지정해야 하므로 `ResponseEntity<ApiResponse<Void>>` 유지
+    - HTTP 상태 코드와 `success` 값을 항상 일치시킨다 (200 + `success:false` 같은 조합을 만들지 않는다)
+    - Frontend: 봉투 타입을 `src/lib/api.ts`에 두고 두 store가 import, `api.get<ApiResponse<T>>()`로 타입 검증
+- Structured Logging / Request ID
+    - `RequestIdFilter` (`filter/`) — `OncePerRequestFilter`, `@Order(HIGHEST_PRECEDENCE + 10)`
+        - 요청마다 `X-Request-Id`를 읽고, 없거나 형식이 어긋나면 UUID 생성
+        - 외부 입력 검증: `[a-zA-Z0-9-]{1,64}` (`Pattern` 상수로 1회 컴파일). 검증 실패는 거부가 아니라 새 UUID로 대체
+        - `MDC.put` → `try` / `finally`의 `MDC.remove`로 스레드 재사용 오염 방지
+        - 응답 헤더 세팅은 `doFilter()` 호출 전 (응답 커밋 후 헤더 유실 방지)
+        - `@Order`를 Spring Security 기본값(-100)보다 앞에 둔다. Phase 2의 401도 추적 대상이기 때문
+    - `AccessLogFilter` (`filter/`) — `@Order(HIGHEST_PRECEDENCE + 20)`, RequestIdFilter보다 안쪽이어야 MDC가 채워진 상태로 로깅됨
+        - 요청당 2줄 (`-->` 시작 / `<--` 종료), method · uri · status · 소요시간
+        - 소요시간은 `System.nanoTime()` (벽시계 `currentTimeMillis()` 아님)
+        - 종료 로그는 `finally`에서 남긴다. 예외로 끝난 요청도 기록되어야 하기 때문
+        - query string · request body는 로그에 남기지 않는다 (Phase 2 로그인 요청 대비)
+    - 로그 패턴 — `application.yml`의 `logging.pattern.console`에 `%X{requestId:-system}`
+        - `logback-spring.xml` / JSON 인코더는 도입하지 않는다. 로그 수집기(Loki)는 Observability 단계 범위
+        - 로그 레벨: `root: INFO`, `com.jiralite.backend: DEBUG`
+    - 로그 레벨 정책 — 4xx는 `WARN` + 메시지만, 5xx는 `ERROR` + 스택트레이스. "ERROR 검색 = 진짜 문제"가 성립하도록 유지한다
+    - 5xx 응답 body에 `requestId` 포함
+        - `ErrorResponse`에 `requestId` 추가. `@JsonInclude(NON_NULL)` 덕에 4xx 응답 JSON은 그대로 유지된다
+        - 팩토리 `internalError(code, message, requestId)` — `fields`는 내부 오류에 의미가 없으므로 파라미터에서 제외
+        - 4xx는 클라이언트가 스스로 고칠 수 있으므로 ID를 넣지 않는다
+        - `WebConfig`에 `.exposedHeaders("X-Request-Id")` — 없으면 브라우저 JS가 응답 헤더를 읽지 못한다
+        - Frontend: `ApiError.requestId?: string` (옵셔널)
+- Phase 1-B Flyway — `schema.sql` 중심 DB 관리를 Migration으로 전환
+    - `flyway-core` + `flyway-database-postgresql` 두 개를 추가. Flyway 10부터 DB별 모듈이 분리되어 core만으로는 PostgreSQL을 다루지 못한다
+    - `db/migration/V1__init.sql` — 기존 `schema.sql`의 `projects` / `tasks` 정의를 그대로 옮겼다
+    - `CREATE TABLE IF NOT EXISTS`에서 `IF NOT EXISTS`를 제거했다. 중복 실행은 이력 테이블이 막으므로 불필요하고, 남겨두면 이력 없이 테이블만 있는 상태에서 조용히 성공해 문제를 감춘다
+    - 기존 `resources/schema.sql` 삭제. 실행되지 않는 파일을 남겨두면 어느 쪽이 스키마의 정의인지 모호해진다
+    - `baseline-on-migrate`를 쓰지 않는다. 개발 DB를 볼륨째 비우고 V1부터 적용하는 방식을 선택했다
+        - baseline은 운영 DB에 Flyway를 나중에 얹을 때 쓰는 옵션이다. 지금처럼 처음부터 만들 수 있는 단계에서 켜두면 마이그레이션이 실행되지 않아도 기동이 성공해 버린다
+    - `spring.sql.init` 설정이 없어 `schema.sql`은 원래부터 실행된 적이 없었다 (`sql.init.mode` 기본값 `embedded`, PostgreSQL은 대상 아님). 지금까지의 스키마는 수동 실행 결과였고, Flyway 전환으로 재현 가능해졌다
+- Spring 표준 예외 처리 추가 — catch-all이 삼키던 것을 분리
+    - `NoResourceFoundException` → 404 `NOT_FOUND`
+    - `HttpRequestMethodNotSupportedException` → 405 `METHOD_NOT_ALLOWED`
+    - 둘 다 `WARN` + 메시지만. 응답 메시지에 요청 경로/메서드를 에코하지 않는다
+
+### Phase 1 완료 조건 충족 내역
+
+(`PROJECT_ROADMAP.md` §4-A Phase 1 / Phase 1-A / Phase 1-B)
+
+```text
+DTO (Request / Response 분리)                  ✅
+Validation                                     ✅
+@RestControllerAdvice 전역 예외 처리           ✅
+{success, data, error} 응답 형식 통일          ✅
+Structured Logging / Request ID                ✅
+Phase 1-A Persistence 전략 (MyBatis 중심)      ✅
+Phase 1-B Flyway                               ✅
+```
+
+Phase 1의 예외 처리 대상 중 Unauthorized / Forbidden은 Phase 2에서, Conflict는 해당 도메인 예외가 실제로 생기는 시점에 추가한다. 지금 시점에 던질 주체가 없어 미구현인 것이며 Phase 1의 미완료 항목으로 보지 않았다.
+
+## 확인이 필요한 것
+
+- `@AssertTrue` 교차 검증의 오류 `field`가 메서드명에서 유래한 `endDateAfterStartDate`로 나간다. 실제 입력 필드명(`endDate`)과 달라 화면에서 입력창을 특정할 수 없다. UX 단계(Part B / Phase F5)에서 프론트 매핑을 두거나 클래스 레벨 커스텀 제약으로 `field`를 직접 지정해야 한다.
+
+## 해소된 항목
+
+- `TaskService`가 존재하지 않는 `projectId`를 검증하지 않아 FK 위반이 500으로 나가던 문제 — **해결**
+    - `ProjectMapper.existsById()` 추가 (`SELECT EXISTS(SELECT 1 ...)`). 존재 여부만 필요하므로 `findById` 재사용 대신 전용 쿼리를 만들었다
+    - `TaskService`가 `ProjectMapper`를 직접 주입받는다. `ProjectService`를 거치면 존재 확인만 필요한데 `ProjectResponse` DTO를 만들어 버리고, 서비스 간 순환 참조 위험이 생긴다
+    - `insert()` / `update()` 양쪽에서 검증하고 `ProjectNotFoundException`(404)을 던진다. 새 예외를 만들지 않았다
+    - `update()`의 검사 순서는 `findByIdOrThrow(id)` → `validateProjectExists(projectId)`. 경로의 리소스가 body의 참조보다 먼저다. Task와 Project가 모두 없으면 `TASK_NOT_FOUND`가 나간다
+    - 결과: 클라이언트 입력 실수가 더 이상 서버 `ERROR` 로그와 스택트레이스를 만들지 않는다
+- **남은 틈 (의도적으로 처리하지 않음)** — 확인과 INSERT/UPDATE 사이에 프로젝트가 삭제되면 여전히 FK 위반 → 500이 된다 (TOCTOU)
+    - 이 틈까지 막으려면 `DataIntegrityViolationException`을 409 `CONFLICT`로 매핑해야 한다
+    - 지금 넣지 않은 이유: 실제로 관측된 문제가 아니고, Project 삭제 시 Task가 남는 경우 등 다른 제약 위반 시나리오와 함께 설계하는 편이 낫다
+    - `PROJECT_ROADMAP.md` §4-A Phase 1의 예외 처리 대상 중 Conflict가 여기에 해당한다
+- catch-all `@ExceptionHandler(Exception.class)`가 Spring 표준 예외를 삼키는 문제 — **사실로 확인 후 해결**
+    - `GET /api/nonexistent` → `NoResourceFoundException`이 500 + 스택트레이스 50줄로 나갔다
+    - `DELETE /api/projects` → `HttpRequestMethodNotSupportedException`이 500으로 나갔다
+    - 개별 `@ExceptionHandler` 2개를 추가해 해결. Spring이 더 구체적인 타입의 핸들러를 우선하므로 catch-all은 그대로 두었다
+    - `ResponseEntityExceptionHandler` 상속은 선택하지 않았다. 응답 body가 `ProblemDetail` 형식이 되어 `{success, data, error}` 봉투와 어긋나기 때문. 예외 종류가 늘어 개별 핸들러 관리가 부담이 되면 그때 재검토한다
+
+## 검증 기록 (Structured Logging / Request ID)
+
+실제 요청 로그로 확인한 항목:
+
+```text
+요청 1건의 모든 로그(액세스 로그 · MyBatis SQL · 예외)에 동일한 requestId  ✅
+연속 요청의 requestId가 서로 다름 (MDC 정리 동작)                         ✅
+X-Request-Id 헤더를 보내면 그 값이 로그와 응답에 그대로 사용됨            ✅
+예외로 끝난 요청(404)도 액세스 로그 종료 줄에 status가 기록됨             ✅
+GET /api/nonexistent → 404, DELETE /api/projects → 405                    ✅
+5xx 응답 body의 error.requestId = 응답 헤더 = 로그의 값                   ✅
+4xx 응답 body에 requestId 필드가 빠짐 (@JsonInclude(NON_NULL) 동작)       ✅
+400 검증 실패 응답에 fields는 있고 requestId는 없음 (두 필드가 독립)      ✅
+Access-Control-Expose-Headers: X-Request-Id 가 응답에 포함됨              ✅
+브라우저 JS에서 X-Request-Id 헤더를 읽을 수 있음 (localhost:5173 콘솔)   ✅
+```
+
+검증하지 않은 항목 없음.
+
+`projectId` 검증 (실제 요청으로 확인):
+
+```text
+POST /api/tasks  projectId=99999            → 404 PROJECT_NOT_FOUND, ERROR 로그 없음  ✅
+PUT  /api/tasks/5  projectId=99999          → 404 PROJECT_NOT_FOUND                   ✅
+    (existsById에 99999가 전달되고 TaskMapper.update는 실행되지 않음)
+PUT  /api/tasks/99999  projectId=99999      → 404 TASK_NOT_FOUND (검사 순서)          ✅
+POST /api/tasks  projectId=1                → 200                                     ✅
+```
+
+## 검증 기록 (Flyway)
+
+`docker compose down -v` → `up -d` → `bootRun` 후 실제 DB 조회로 확인:
+
+```text
+ version | description | type |    script    |  checksum  | success
+---------+-------------+------+--------------+------------+---------
+ 1       | init        | SQL  | V1__init.sql | -150009175 | t
+
+public | flyway_schema_history | table
+public | projects              | table
+public | tasks                 | table
+```
+
+```text
+type = SQL (BASELINE 아님) → 마이그레이션이 실제로 실행됨        ✅
+checksum이 채워짐                                                ✅
+빈 DB에서 projects / tasks가 V1으로 생성됨                       ✅
+```
+
+전환 중 실제로 겪은 실패 (기록해 둘 가치가 있음):
+
+```text
+증상   flyway_schema_history는 생겼는데 type이 BASELINE이었다
+원인   V1__init.sql이 파일이 아니라 디렉터리로 만들어져
+       (db/V1__init.sql/schema.sql) Flyway가 찾은 마이그레이션이 0개였다
+       locations도 db/migration이 아니라 db/ 를 가리키고 있었다
+왜 조용했나
+       baseline-on-migrate: true 때문에 "적용할 것이 없는데 테이블은 있다"
+       상황에서 기동이 실패하지 않고 baseline stamp만 찍혔다
+추가 함정
+       Flyway는 baseline 버전 이하의 마이그레이션을 건너뛴다.
+       baseline-version: 1이 찍힌 뒤에는 파일명을 고쳐도 V1이 실행되지 않는다
+해결   파일 경로 수정 + baseline 옵션 제거 + 볼륨째 DB 재생성
+교훈   기동 실패는 신호다. 그 신호를 끄는 옵션을 기본으로 켜두지 않는다
+```
+
+참고 — Part B에서 오류 화면을 만들 때 주의할 점:
+
+```text
+axios는 응답 헤더 키를 소문자로 정규화한다.
+  res.headers['x-request-id']   ← 이렇게 읽어야 한다
+  res.headers['X-Request-Id']   → undefined
+```
+
+## 현재 작업 순서 (Part A)
+
+```text
+Backend 기반          ✅ 완료
+  ↓
+인증 / 인가          ← 현재 Phase
+  ↓
+Task 핵심 CRUD / Search / Filter / Sort
+  ↓
+Pagination
+  ↓
+Integration Test / Testcontainers
+  ↓
+Docker
+  ↓
+GitLab CI/CD
+```
+
+## Part A 완료 조건
+
+`PROJECT_ROADMAP.md` §3.1의 검증 항목이 통과하면 Part A 완료로 본다. 화면이나 부가 기능의 완성도는 판단 기준이 아니다.
+
+```text
+Testcontainers 기반 Integration Test 통과
+  (인증 / 인가 / Ownership / CRUD / 검색 / Pagination)
+401 / 403 / Ownership 위반 / ADMIN 접근이 각각 테스트로 고정됨
+Docker Compose로 전체 환경이 한 번에 실행됨
+GitLab CI/CD Pipeline이 Build → Test → Image Push → Deploy → Smoke Test까지 통과
+하나의 요청을 Request ID로 로그에서 추적 가능
+```
+
+반대로 위 항목이 끝나지 않은 상태에서는 다음 프로젝트로 넘어가지 않는다.
+
+## 다음 프로젝트
+
+```text
+Part A 완료 후 → Feature Flag Platform
+```
+
+## 현재 제외된 범위
+
+다음 기능은 Part B 항목이다. 전체 프로젝트를 모두 완료한 뒤 Jira Lite로 돌아와서 구현한다. (`PROJECT_ROADMAP.md` §4-B)
+
+- Kanban
+- Dashboard
+- UX
+- Tag
+- Checklist
+- Activity
+
+다음 기술은 이후 프로젝트의 범위이며 지금 도입하지 않는다. (`PROJECT_ROADMAP.md` §9)
+
+- Redis
+- Message Broker
+- Distributed Lock
+- API Gateway
+- Kubernetes / Argo CD
+- Observability 스택 (OpenTelemetry / Prometheus / Grafana)
+
+## 이 문서의 갱신 기준
+
+```text
+Phase 변경 / 작업 완료      → CURRENT_PHASE.md 수정
+로드맵 순서나 범위 변경     → PROJECT_ROADMAP.md 수정
+                             (§2 "순서는 절대적이지 않다" 기준으로 판단)
+```

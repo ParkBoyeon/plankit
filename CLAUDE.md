@@ -6,15 +6,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 이 프로젝트의 개발 방향과 현재 진행 상태는 아래 외부 문서를 기준으로 한다.
 
-* 장기 개발 계획 / 전체 Phase 범위: `C:\Users\urp\Documents\dev-docs\PROJECT_ROADMAP.md`
-* 현재 활성 Phase: `C:\Users\urp\Documents\dev-docs\CURRENT_PHASE.md`
+* 장기 개발 계획 / 전체 Phase 범위: `dev-docs/PROJECT_ROADMAP.md`
+* 현재 활성 Phase: `dev-docs/CURRENT_PHASE.md`
+
+두 문서는 **저장소 안(`dev-docs/`)에 있으며 코드와 함께 버전 관리된다.** 저장소 밖의 사본을 참조하지 않는다.
 
 ### 1. 작업 시작 전 반드시 읽는다
 
 모든 작업을 시작하기 전에 반드시 다음 두 문서를 순서대로 읽는다.
 
-1. `C:\Users\urp\Documents\dev-docs\PROJECT_ROADMAP.md`
-2. `C:\Users\urp\Documents\dev-docs\CURRENT_PHASE.md`
+1. `dev-docs/PROJECT_ROADMAP.md`
+2. `dev-docs/CURRENT_PHASE.md`
 
 두 문서를 읽지 않은 상태에서 구현, 설계 변경, 구조 변경을 시작하지 않는다.
 

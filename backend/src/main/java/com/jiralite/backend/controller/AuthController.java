@@ -1,8 +1,8 @@
 package com.jiralite.backend.controller;
 
 import com.jiralite.backend.dto.ApiResponse;
-import com.jiralite.backend.dto.UserRequest;
-import com.jiralite.backend.dto.UserResponse;
+import com.jiralite.backend.dto.SignupRequest;
+import com.jiralite.backend.dto.SignupResponse;
 import com.jiralite.backend.service.UserService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -17,7 +17,7 @@ public class AuthController {
 
     @PostMapping("/signup")
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<UserResponse> signup(@RequestBody @Valid UserRequest userRequest) {
-        return ApiResponse.success(userService.signup(userRequest));
+    public ApiResponse<SignupResponse> signup(@RequestBody @Valid SignupRequest signupRequest) {
+        return ApiResponse.success(userService.signup(signupRequest));
     }
 }

@@ -9,6 +9,7 @@ import java.time.LocalDateTime;
 @Setter
 public class User {
     private Long id;
+    private String loginId;
     private String email;
     private String password;
     private String name;

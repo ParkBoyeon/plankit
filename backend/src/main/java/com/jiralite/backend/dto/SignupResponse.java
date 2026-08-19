@@ -9,16 +9,18 @@ import java.time.LocalDateTime;
 
 @Getter
 @Builder
-public class UserResponse {
+public class SignupResponse {
     private Long id;
+    private String loginId;
     private String email;
     private String name;
     private UserRole role;
     private LocalDateTime createdAt;
 
-    public static UserResponse from(User user) {
-        return UserResponse.builder()
+    public static SignupResponse from(User user) {
+        return SignupResponse.builder()
                 .id(user.getId())
+                .loginId(user.getLoginId())
                 .email(user.getEmail())
                 .name(user.getName())
                 .role(user.getRole())

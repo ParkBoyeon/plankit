@@ -6,18 +6,18 @@
 
     <insert id="insert" parameterType="User" useGeneratedKeys="true" keyProperty="id,createdAt" keyColumn="id,created_at">
         INSERT INTO users (
-            EMAIL, PASSWORD, NAME, ROLE
+            EMAIL, PASSWORD, NAME, ROLE, LOGIN_ID
         )
         VALUES (
-            #{email}, #{password}, #{name}, #{role}
+            #{email}, #{password}, #{name}, #{role}, #{loginId}
         )
     </insert>
 
-    <select id="existsByEmail" resultType="boolean">
+    <select id="existsByLoginId" resultType="boolean">
         SELECT EXISTS(
         SELECT 1
         FROM USERS
-        WHERE EMAIL = #{email}
+        WHERE LOGIN_ID = #{loginId}
         )
     </select>
 

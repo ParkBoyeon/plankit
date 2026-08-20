@@ -16,6 +16,16 @@ import java.io.IOException;
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 20)
 public class AccessLogFilter extends OncePerRequestFilter {
+
+    // Swagger UI는 페이지 한 번에 정적 리소스를 십수 건 요청한다.
+    // 액세스 로그에 섞이면 정작 확인하려는 API 요청이 묻힌다.
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        return uri.startsWith("/swagger-ui")
+                || uri.startsWith("/api-docs");
+    }
+
     @Override
     protected void doFilterInternal(
             HttpServletRequest request,

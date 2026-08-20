@@ -29,6 +29,9 @@ public class GlobalExceptionHandler {
                 "PROJECT_NOT_FOUND",
                 e.getMessage()
         );
+
+        log.warn("Project not found: {}", e.getMessage());
+
         return ResponseEntity
                 .status(HttpStatus.NOT_FOUND)
                 .body(ApiResponse.error(response));
@@ -42,6 +45,9 @@ public class GlobalExceptionHandler {
                 "TASK_NOT_FOUND",
                 e.getMessage()
         );
+
+        log.warn("Task not found: {}", e.getMessage());
+
         return ResponseEntity
                 .status(HttpStatus.NOT_FOUND)
                 .body(ApiResponse.error(response));
@@ -59,6 +65,13 @@ public class GlobalExceptionHandler {
                 "VALIDATION_FAILED",
                 "입력값이 올바르지 않습니다.",
                 fields
+        );
+
+        log.warn(
+                "Validation failed: {}",
+                fields.stream()
+                        .map(f -> f.field() + ": " + f.message())
+                        .toList()
         );
 
         return ResponseEntity
@@ -139,6 +152,20 @@ public class GlobalExceptionHandler {
 
         return ResponseEntity
                 .status(HttpStatus.CONFLICT)
+                .body(ApiResponse.error(response));
+    }
+
+    @ExceptionHandler(InvalidCredentialsException.class)
+    public ResponseEntity<ApiResponse<Void>> handleValidationCredentials (InvalidCredentialsException e) {
+        ErrorResponse response = ErrorResponse.of(
+                "INVALID_CREDENTIALS",
+                "로그인 정보가 일치하지 않습니다."
+        );
+
+        log.warn("Login failed: {}", e.getMessage());
+
+        return ResponseEntity
+                .status(HttpStatus.UNAUTHORIZED)
                 .body(ApiResponse.error(response));
     }
 

@@ -8,5 +8,14 @@ import org.apache.ibatis.annotations.Mapper;
 public interface UserMapper {
     void insert(User user);
 
+    /**
+     * 아이디 존재여부 확인
+     * @param loginId
+     * @return
+     */
     boolean existsByLoginId(String loginId);
+
+    User findByLoginId(String loginId);
+
+
 }

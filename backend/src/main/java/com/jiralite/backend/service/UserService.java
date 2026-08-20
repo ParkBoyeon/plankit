@@ -2,9 +2,9 @@ package com.jiralite.backend.service;
 
 import com.jiralite.backend.domain.User;
 import com.jiralite.backend.domain.UserRole;
-import com.jiralite.backend.dto.UserRequest;
-import com.jiralite.backend.dto.UserResponse;
-import com.jiralite.backend.exception.EmailAlreadyExistsException;
+import com.jiralite.backend.dto.SignupRequest;
+import com.jiralite.backend.dto.SignupResponse;
+import com.jiralite.backend.exception.LoginIdAlreadyExistsException;
 import com.jiralite.backend.mapper.UserMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -16,26 +16,33 @@ public class UserService {
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
 
+    private String normalizeLoginId(String loginId) {
+        return loginId.toLowerCase();
+    }
+
     private String normalizeEmail(String email) {
+        if (email == null || email.isBlank()){
+            return null;
+        }
         return email.toLowerCase();
     }
 
-    private void validateEmailNotDuplicated(String email) {
+    private void validateLoginIdNotDuplicated(String loginId) {
 
-        if(userMapper.existsByEmail(email)){
-            throw new EmailAlreadyExistsException(email);
+        if(userMapper.existsByLoginId(loginId)){
+            throw new LoginIdAlreadyExistsException(loginId);
         }
 
     }
 
-    public UserResponse signup(UserRequest userRequest) {
-        User user = userRequest.toDomain();
+    public SignupResponse signup(SignupRequest signupRequest) {
+        User user = signupRequest.toDomain();
 
-        // 정규화
+        user.setLoginId(normalizeLoginId(user.getLoginId()));
         user.setEmail(normalizeEmail(user.getEmail()));
 
         // 중복검사
-        validateEmailNotDuplicated(user.getEmail());
+        validateLoginIdNotDuplicated(user.getLoginId());
 
         // 비밀번호
         user.setPassword(passwordEncoder.encode(user.getPassword()));
@@ -46,7 +53,7 @@ public class UserService {
         // insert
         userMapper.insert(user);
 
-        return UserResponse.from(user);
+        return SignupResponse.from(user);
     }
 
 

@@ -290,6 +290,154 @@ UPPER@example.com 재시도 → 409  ✅   →  이제 400을 기대한다 (409�
 
 "이 이메일의 계정"을 특정할 수 없게 된다. 비밀번호 찾기 / 이메일 인증 / 계정 복구가 이 전제 위에 서 있으므로, 해당 기능을 만들 때 다시 설계해야 한다. 또한 email 소문자 정규화의 목적이 "중복 방지"에서 "조회 일관성"으로 바뀌고, UNIQUE가 제공하던 email 조회 인덱스도 사라진다.
 
+### 검증 기록 — 회원가입 (실제 요청, 2026-08-19)
+
+```text
+[정상]
+전체 필드 정상                  → 201, id/loginId/createdAt 채워짐, password 필드 없음   ✅
+email 생략                      → 201, email null (DB에도 NULL)                          ✅
+user+tag@gmail.com              → 201  (@Email에 형식을 맡긴 결과)                       ✅
+한글 name                       → 201, 저장/응답 모두 정상                               ✅
+
+[login_id 형식]
+Boyeon (대문자)                 → 400 VALIDATION_FAILED, fields=loginId                  ✅
+abc (3자)                       → 400, fields 항목 1개 ("크기가 4에서 30 사이")          ✅
+31자                            → 400                                                    ✅
+bo_yeon (밑줄)                  → 400                                                    ✅
+보연연연 (한글)                 → 400                                                    ✅
+loginId 생략                    → 400 ("공백일 수 없습니다")                             ✅
+
+[email]
+Foo@Example.COM                 → 400, fields=email ("영문 소문자로 입력해주세요")       ✅
+abc (형식 아님)                 → 400 ("올바른 형식의 이메일 주소여야 합니다")           ✅
+"" (빈 문자열)                  → 201, 빈 문자열로 저장                                  ⚠ 아래 참조
+
+[중복]
+같은 loginId 재시도             → 409 LOGIN_ID_ALREADY_EXISTS                            ✅
+같은 email, 다른 loginId        → 201 (id 4와 9가 동일 email 보유)                       ✅
+BOYEON01 로 중복 시도           → 400 (검증이 중복검사보다 먼저 걸린다)                   ✅
+
+[기타]
+X-Request-Id 전달               → 응답 헤더에 동일 값                                     ✅
+4xx 응답 body에 requestId 없음                                                            ✅
+GET /api/projects · /api/tasks  → 200 (스키마 변경 회귀 없음)                            ✅
+DB password                     → $2a$10$ 로 시작하는 60자 해시                          ✅
+V3 백필 행 user1/user2/user3    → 그대로 유지                                            ✅
+```
+
+**3자 케이스가 확인해준 것** — `fields` 항목이 1개다. `@Size`와 `@Pattern`에서 길이 검사를 분리한 결과이며, 정규식이 길이까지 보던 때는 같은 필드에 오류가 두 개 붙었다.
+
+**로그 검증 (실제 콘솔 출력, 대조군 포함)** — Phase 1부터 미검증으로 남아 있던 항목을 여기서 해소했다.
+
+```text
+LOGCHECK-SIGNUP    액세스 로그 2줄(--> / <--)만. password123 없음,
+                   ==> Parameters 없음, $2a$ 해시 없음                       ✅
+LOGCHECK-PROJECT   ProjectMapper.findAll 의 Preparing / Parameters 있음      ✅ (대조군)
+LOGCHECK-TASK      TaskMapper.findById 의 Parameters: 1(Long) 있음           ✅ (대조군)
+```
+
+**대조군이 핵심이다.** signup에 `Parameters`가 없다는 것만으로는 "UserMapper만 껐다"와 "MyBatis 로깅이 통째로 꺼졌다"를 구분할 수 없다. 다른 매퍼의 SQL이 살아 있어야 설정이 정확히 겨냥됐음이 증명된다. (실제로 재시작 직후 요청이 없어 "둘 다 안 나온다"고 오판할 뻔했다.)
+
+같은 로그가 Phase 1 항목도 함께 증명했다:
+
+```text
+요청 1건의 모든 로그에 동일 requestId (필터 2줄 + MyBatis 3줄)   ✅
+예외로 끝난 요청(404)도 종료 줄에 status 기록                    ✅
+4xx는 WARN + 메시지만, 스택트레이스 없음                         ✅
+```
+
+### 해결 — email 빈 문자열 (A안 적용)
+
+`{"email": ""}` 이 201로 통과해 **빈 문자열로 저장된다.** `@Email` / `@Size` / `@Pattern("^[^A-Z]*$")` 모두 빈 문자열을 유효로 취급하기 때문이다.
+
+결과적으로 **"이메일 없음"이 `NULL`과 `''` 두 가지로 표현된다.**
+
+```text
+id 5  noemail01   NULL       ← email 키 자체를 생략
+id 8  emptymail   ''         ← email: "" 로 전송
+```
+
+문제가 되는 지점:
+
+- `WHERE email IS NULL` 조회가 `''` 행을 놓친다. 이메일 보유 여부를 묻는 모든 쿼리가 두 조건을 다 봐야 한다
+- 프론트엔드는 **비워둔 입력을 보통 `""`로 보낸다.** 즉 이 경로가 예외가 아니라 기본이 될 가능성이 높다
+- 나중에 이메일 인증이나 알림을 붙일 때 `''`를 유효한 주소로 착각할 여지가 있다
+
+선택지:
+
+```text
+A안  Service에서 blank → null 정규화        선택 항목을 비워 보낸 것을 400으로 막지 않는다
+B안  @Pattern의 * 를 + 로 바꿔 빈 값 거부   400. null은 여전히 통과(@Pattern은 null을 유효로 본다)
+```
+
+**A안 채택.** email은 선택 항목인데 사용자가 비워둔 것을 형식 오류로 거부하면 "선택인데 왜 오류인가"가 된다. 정규화로 흡수하면 DB에는 표현이 하나만 남는다.
+
+`normalizeEmail`이 blank 입력에 `null`을 반환하도록 바꿨다. 그 결과 호출부의 null 가드가 사라지고 email의 null 처리가 메서드 한 곳에 모였다.
+
+```text
+normalizeEmail(null)      → null
+normalizeEmail("")        → null
+normalizeEmail("A@B.COM") → "a@b.com"
+```
+
+`normalizeLoginId`에는 null 처리가 없다. `@NotBlank`가 보장하기 때문이며, **email만 선택 항목**이라는 차이에서 오는 정당한 비대칭이다.
+
+구현 중 실제로 밟은 함정 (기록할 가치가 있음):
+
+```text
+1. if 안에서 email = null 로 "대입"하고 아래 return email.toLowerCase() 로 흘렀다
+   → 방금 넣은 null을 그대로 역참조해 NPE. 두 경로 모두 500
+
+   if 블록이 끝나는 것과 메서드가 끝나는 것은 다르다.
+   값을 돌려주고 함수를 끝내는 것은 return 뿐이다
+
+2. null 검사를 blank 검사보다 뒤에 두면 null.isBlank()에서 먼저 터진다
+   email == null || email.isBlank() 순서여야 하고, || 의 단축 평가가 이를 보장한다
+```
+
+검증 (실제 요청):
+
+```text
+email 생략   → 201, DB NULL                  ✅
+email ""     → 201, DB NULL                  ✅  (수정 전에는 '' 로 저장)
+email "   "  → 400  (@Email이 먼저 차단한다)
+대문자 email → 400, fields=email             ✅
+```
+
+`"   "`는 `normalizeEmail`의 `isBlank()`에 도달하기 전에 검증에서 걸린다. 즉 그 분기는 지금 도달하지 않지만, 검증 규칙이 바뀌었을 때를 위한 안전망으로 남긴다.
+
+**남은 테스트 데이터** — 수정 전 요청으로 생긴 `''` 행(id 8·10·11)이 개발 DB에 남아 있다. 운영 데이터가 아니므로 정리하지 않았다.
+
+### 해결 — 비밀번호 해시가 로그에 남던 문제
+
+검증 중 발견했다. `AccessLogFilter`는 request body를 제외하도록 만들어 두었으나, **MyBatis가 `==> Parameters`로 바인딩 파라미터를 전부 출력하면서 BCrypt 해시가 콘솔 로그에 찍히고 있었다.**
+
+```text
+결정      평문 비밀번호 / 비밀번호 해시 / 발급된 토큰은 절대 남기지 않는다
+실제      AccessLogFilter는 지켰지만 MyBatis가 흘리고 있었다
+```
+
+방어선을 한 군데(필터)만 보고 있었던 셈이다. 실제 요청을 돌려보지 않았다면 드러나지 않았을 종류의 문제다.
+
+**대응 — `application.yaml`에 `com.jiralite.backend.mapper.UserMapper: INFO` 한 줄**
+
+```text
+선택한 것    UserMapper만 로그 레벨을 올린다
+             Project/Task의 SQL 로그는 그대로 남아 MyBatis 학습에 지장이 없다
+             Logback은 로거 이름이 계층적이므로 UserMapper.insert 등 하위도 함께 적용된다
+
+택하지 않음  프로파일 분리 후 운영에서만 DEBUG 차단
+             정석이지만 프로파일 체계가 아직 없다. Docker/CI(Phase 4~5)에서
+             어차피 필요해지므로 그때 이 설정을 프로파일별로 옮긴다
+
+택하지 않음  결정을 "개발에서는 허용"으로 완화
+             지키는 비용이 한 줄이라 문서를 낮출 이유가 없었다
+```
+
+해시가 위험한 이유는 그 자체로 로그인이 되어서가 아니라 **오프라인 크래킹의 출발점**이 되기 때문이다. 그리고 로그는 DB보다 유출·복사·전파되기 쉽다. 지금은 콘솔뿐이라 위험이 낮지만, Observability 단계에서 로그 수집기가 붙으면 영속화되고 검색 가능해진다.
+
+함정 — 로거 이름에 공백이 들어가면(`com.jiralite.backend. mapper.UserMapper`) YAML은 정상 키로 파싱하고 Logback도 그 이름의 로거를 만들지만, 실제 로거와 이름이 달라 **에러도 경고도 없이 조용히 무시된다.**
+
 ### 확정 — 로그인 / Access Token 설계 (구현 전)
 
 구현 전에 내린 결정이다. 코드는 아직 없다.
@@ -399,6 +547,27 @@ Phase 1-B Flyway                               ✅
 Phase 1의 예외 처리 대상 중 Unauthorized / Forbidden은 Phase 2에서, Conflict는 해당 도메인 예외가 실제로 생기는 시점에 추가한다. 지금 시점에 던질 주체가 없어 미구현인 것이며 Phase 1의 미완료 항목으로 보지 않았다.
 
 ## 확인이 필요한 것
+
+- **`GlobalExceptionHandler`의 세 핸들러가 로그를 남기지 않는다** (2026-08-19 로그 검증 중 발견). Phase 1 기존 항목이며 이번 변경과 무관하므로 커밋 범위를 섞지 않고 별도로 처리한다.
+
+    ```text
+    로그 있음   HttpMessageNotReadable · Exception · NoResourceFound
+                MethodNotSupported · LoginIdAlreadyExists
+    로그 없음   ProjectNotFoundException · TaskNotFoundException
+                MethodArgumentNotValidException  ← VALIDATION_FAILED
+    ```
+
+    Phase 1의 "4xx는 `WARN` + 메시지만" 정책과 어긋난다. 404가 로그에 보이는 것은 Spring의 `ExceptionHandlerExceptionResolver`가 대신 남기기 때문이며, 프레임워크 내부 로거라 메시지 형식을 우리가 통제하지 않는다.
+
+    특히 `VALIDATION_FAILED`는 **어떤 필드가 왜 실패했는지가 로그에 전혀 없다.** 400 문의를 requestId로 추적할 근거가 없다.
+
+    ```text
+    A안  세 곳에 log.warn 추가                     다른 핸들러와 일관, 정책 유지
+    B안  "기대되는 4xx는 로깅하지 않는다"를 명시    404가 흔해 노이즈라는 판단
+    ```
+
+    최소한 `VALIDATION_FAILED`는 A안이 맞다고 본다. NotFound는 B안도 합리적이다.
+
 
 - `@AssertTrue` 교차 검증의 오류 `field`가 메서드명에서 유래한 `endDateAfterStartDate`로 나간다. 실제 입력 필드명(`endDate`)과 달라 화면에서 입력창을 특정할 수 없다. UX 단계(Part B / Phase F5)에서 프론트 매핑을 두거나 클래스 레벨 커스텀 제약으로 `field`를 직접 지정해야 한다.
 

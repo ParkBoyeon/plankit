@@ -21,6 +21,9 @@ public class UserService {
     }
 
     private String normalizeEmail(String email) {
+        if (email == null || email.isBlank()){
+            return null;
+        }
         return email.toLowerCase();
     }
 
@@ -36,9 +39,7 @@ public class UserService {
         User user = signupRequest.toDomain();
 
         user.setLoginId(normalizeLoginId(user.getLoginId()));
-        if(user.getEmail() != null){
-            user.setEmail(normalizeEmail(user.getEmail()));
-        }
+        user.setEmail(normalizeEmail(user.getEmail()));
 
         // 중복검사
         validateLoginIdNotDuplicated(user.getLoginId());

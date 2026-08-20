@@ -43,9 +43,11 @@ users 테이블 (V2 Migration)              ✅ 완료
   ↓
 회원가입 + Password Hash                 ✅ 완료
   ↓
-로그인 식별자 전환 (V3 Migration)        ✅ 완료 (실제 요청 검증은 남음)
+로그인 식별자 전환 (V3 Migration)        ✅ 완료 (실제 요청 검증 완료)
   ↓
-로그인 → Access Token 발급               ← 다음
+로그인 1단계 — 자격 증명 검증            ✅ 완료 (토큰 없이 200 / 401)
+  ↓
+로그인 2단계 — Access Token 발급         ← 다음
   ↓
 Refresh Token (HttpOnly Cookie)
   ↓
@@ -440,7 +442,7 @@ email "   "  → 400  (@Email이 먼저 차단한다)
 
 ### 확정 — 로그인 / Access Token 설계 (구현 전)
 
-구현 전에 내린 결정이다. 코드는 아직 없다.
+구현 전에 내린 결정이다. **1단계(자격 증명 검증)는 이 결정대로 구현·검증을 마쳤고, 토큰 관련 항목은 아직 코드가 없다.** 아래 "완료 — 로그인 1단계" 참조.
 
 - **`sub` = PK `id`** — email이나 login_id는 변경 가능한 값이라 토큰이 가리키는 대상이 사라질 수 있다. PK는 불변. 단 JWT 스펙상 `sub`는 문자열이므로 변환이 양쪽에 생기고, **파싱 실패도 "잘못된 토큰"으로 처리**해야 한다
 - **`role`을 토큰에 넣지 않고 매 요청 DB 조회** — 비용은 늘지만 탈퇴/권한강등이 즉시 반영된다. 토큰 무효화 문제를 애초에 만들지 않는 선택. 결과적으로 토큰에는 `sub` + `exp`만 담는다 (email / name도 넣지 않는다)
@@ -465,6 +467,173 @@ email "   "  → 400  (@Email이 먼저 차단한다)
 - **401을 만드는 경로가 곧 두 개가 된다** — 로그인 실패는 Service → `GlobalExceptionHandler`를 정상적으로 타지만, 다음 단계의 "토큰 없음/만료"는 필터 단계라 Advice를 타지 않는다. 두 경로가 같은 `{success, data, error}` 봉투를 만들어야 하므로, 봉투 조립부를 재사용 가능한 형태로 둔다 (단, `AuthenticationEntryPoint`를 지금 미리 만들지는 않는다)
 - **`spring-boot-starter-security`는 여전히 추가하지 않는다.** 넣는 순간 기존 Project/Task API가 전부 401이 된다. 이번 단계에 필요한 것은 JWT 생성 라이브러리뿐이고, 스타터는 검증 필터 단계에서 추가한다
 - **로그인 실패 횟수 제한 / 계정 잠금은 범위 밖** — 상태 저장이 필요해 단일 인스턴스 전제가 깨진다. TODO
+
+### 완료 — 로그인 1단계 (자격 증명 검증, 토큰 없음)
+
+**로그인을 두 단계로 나눴다.** 1단계는 아이디/비밀번호가 맞는지만 판정하고 토큰은 발급하지 않는다.
+
+```text
+1단계   정규화 → 조회 → BCrypt 대조 → 성공 200(data: null) / 실패 401
+        DB와 PasswordEncoder만 관여한다. jjwt는 아직 쓰지 않는다
+
+2단계   성공 경로에 토큰 발급을 끼워넣는다
+        서명 / TTL / secret 설정만 새로 검증하면 된다
+```
+
+Refresh를 로그인에서 떼어낸 것과 같은 논리다. 자격 증명 대조가 검증되지 않은 상태에서 토큰 발급을 얹으면 401이 나왔을 때 "대조가 틀렸나, 토큰 생성이 터졌나"를 분리할 수 없다.
+
+응답을 `ApiResponse<Void>`(`data: null`)로 둔 덕분에 2단계에서 버릴 코드가 없다. 손댈 곳은 `login()`과 컨트롤러의 **반환 타입뿐**이고, 조회·대조·401 로직은 그대로 남는다.
+
+구현 형태:
+
+```text
+LoginRequest              @NotBlank 두 개. SignupRequest와 분리된 상태 유지
+UserService.login()       void. 정규화 후 validateCredentials 위임
+validateCredentials()     조회 → null 확인 → matches → User 반환
+                          (반환값은 1단계에서 미사용. 2단계의 sub = user.getId() 용)
+InvalidCredentialsException(loginId)  → 401 INVALID_CREDENTIALS
+```
+
+**`validateCredentials`가 `User`를 반환하지만 서비스 밖으로는 나가지 않는다.** `login()`이 `void`라 도메인 객체가 컨트롤러에 도달하지 않는다.
+
+#### 구현 중 실제로 밟은 함정 (기록할 가치가 있음)
+
+```text
+1. 빈 User를 만들어 encodedPassword 자리에 user.getPassword()(null)를 넘겼다
+   → matches(평문, null)이 항상 false. 아이디도 비밀번호도 맞는데 항상 401
+
+   근본 원인은 파라미터 설계였다. 검증 메서드가 스스로 조회하는데
+   해시를 밖에서 받도록 만들어 두니, 호출부가 줄 수 없는 값을 지어내야 했다
+
+   메서드가 스스로 구할 수 있는 값을 파라미터로 받으면
+   호출부는 그것을 채우려고 없는 데이터를 만들어낸다
+
+2. null 검사를 user가 아니라 user.getLoginId()에 걸었다
+   → 없는 아이디면 NPE로 500. 401이어야 할 자리에 서버 오류가 나가고
+     "이 아이디는 없다"가 상태 코드로 새어나간다
+
+   normalizeEmail에서 밟았던 것과 같다. 역참조하기 전에 참조 자체를 확인한다
+
+3. 서비스를 void로 바꾸자 컨트롤러가 login()을 호출하지 않게 됐다
+   → 형식만 맞으면 무조건 200. 새로 만든 로직이 한 번도 실행되지 않았다
+
+   void는 값이 아니라 인자 자리에 놓을 수 없다.
+   ApiResponse.success(userService.login(...)) 가 컴파일되지 않자
+   호출을 지우는 것이 가장 빠른 길이 되어 버렸다
+
+   예외 기반 흐름에서는 반환값으로 성공을 확인하지 않는다.
+   예외 없이 다음 줄에 도달했다는 사실 자체가 성공의 증거다
+```
+
+세 함정 모두 **컴파일은 통과했다.** 실제 요청을 보내지 않았다면 드러나지 않았을 종류다.
+
+#### 검증 기록 — 로그인 (실제 요청, 2026-08-20)
+
+```text
+[정상]
+맞는 아이디 + 맞는 비밀번호     → 200, data: null (User도 password도 없음)  ✅
+SWAGGERTEST (대문자)            → 200  정규화 확인                          ✅
+
+[실패]
+맞는 아이디 + 틀린 비밀번호     → 401 INVALID_CREDENTIALS                   ✅
+없는 아이디                     → 401  (500이 아니다 — NPE 수정 확인)       ✅
+loginId 공백                    → 400  (검증이 인증보다 먼저)               ✅
+password 공백                   → 400                                       ✅
+
+[로그]
+실패 시 loginId가 남는다        "Login failed: nosuchuser"                  ✅
+평문 비밀번호 / 해시 없음                                                    ✅
+UserMapper SQL 로그 없음        findByLoginId의 Preparing/Parameters 없음   ✅
+대조군 ProjectMapper/TaskMapper SQL은 살아 있음                              ✅
+```
+
+`findByLoginId`는 `PASSWORD`를 조회해야 한다 — BCrypt는 salt가 해시에 박혀 있어 저장된 해시 없이는 대조가 불가능하다. 그래서 **비밀번호로 조회하는 SQL은 성립하지 않는다**(`WHERE login_id = ? AND password = ?`는 영원히 0건). 이 새 쿼리에도 기존 `UserMapper: INFO` 설정이 적용되는지를 이번에 처음 확인했다.
+
+#### 측정된 타이밍 차이 (수용된 위험)
+
+```text
+없는 아이디                 401 (4~5ms)
+있는 아이디 + 틀린 비밀번호  401 (64~75ms)
+```
+
+**약 12배.** 없는 아이디는 조회 직후 예외를 던지지만, 있는 아이디는 BCrypt 대조에 ~60ms를 쓴다. 응답 시간만으로 계정 존재 여부를 알 수 있다.
+
+설계 단계에서 "타이밍 공격 방어는 하지 않는다"고 결정했으므로 그대로 둔다. 다만 "샐 수 있다"가 이제 추정이 아니라 **측정값**이다. 나중에 더미 해시 비교를 넣을지 판단할 때 이 수치를 근거로 쓴다.
+
+### 해결 — 평문 비밀번호가 로그에 남던 문제
+
+로그인 1단계 검증 중 발견했다. **회원가입에서 비밀번호 검증에 실패하면 사용자가 보낸 평문이 그대로 로그에 남았다.**
+
+```text
+WARN o.s.w.s.m.m.a.ExceptionHandlerExceptionResolver - Resolved [...
+  Field error in object 'signupRequest' on field 'password':
+  rejected value [test123];        ← 평문 비밀번호
+```
+
+`MethodArgumentNotValidException`의 메시지에는 거부된 값이 통째로 들어 있고, Spring의 `ExceptionHandlerExceptionResolver`가 처리한 예외를 `WARN`으로 남기면서 그것을 출력한다.
+
+**MyBatis 해시 노출과 같은 구조가 두 번째로 반복됐다.** 흘리는 주체가 우리 코드가 아니라 프레임워크라는 점, 그리고 실제 요청을 돌려보기 전에는 드러나지 않는다는 점이 같다.
+
+```text
+결정      평문 비밀번호 / 비밀번호 해시 / 발급된 토큰은 절대 남기지 않는다
+1차 위반  MyBatis ==> Parameters 가 BCrypt 해시를 출력
+2차 위반  Spring 예외 리졸버가 rejected value 로 평문을 출력
+```
+
+발동 조건이 나쁘다. **비밀번호 검증에 실패할 때만** 찍히므로, 사용자가 오타를 냈거나 다른 사이트 비밀번호를 잘못 입력했을 때 그 값이 남는다.
+
+**대응 — 순서가 중요했다**
+
+```text
+1. 우리 핸들러에 로그를 먼저 추가한다
+2. 그다음 프레임워크 리졸버를 ERROR로 올린다
+```
+
+2번을 먼저 하면 400/404의 원인이 로그에서 통째로 사라진다. 지금까지 404가 로그에 보였던 것은 이 리졸버 덕분이었으므로, **끄는 순간 관측이 후퇴한다.** 그래서 "확인이 필요한 것"에 있던 세 핸들러의 로그 누락(A안)을 이 참에 함께 처리했다.
+
+`MethodArgumentNotValidException` 핸들러는 이미 응답용으로 만들고 있던 `fields`를 그대로 재사용한다.
+
+```text
+남긴다        field + message      "password: 크기가 8에서 72 사이여야 합니다"
+남기지 않는다  rejectedValue        ← 이것이 평문 비밀번호다
+```
+
+`ValidationError`가 `field`와 `message`만 담으므로 **값을 담을 경로 자체가 없다.** 실수로 새어나갈 여지를 구조가 막는다.
+
+**검증 (실제 요청, 2026-08-20)**
+
+```text
+[목표]
+짧은 비밀번호로 회원가입   → 400, "Validation failed: [password: 크기가 8에서 72...]"
+로그 전체에서 test123 검색 → 0건                                          ✅
+로그 전체에서 $2a$ 검색    → 0건                                          ✅
+
+[리졸버를 끈 대가 회복]
+GET /api/projects/999999   → 404, "Project not found: 999999"             ✅
+GET /api/tasks/999999      → 404, "Task not found: 999999"                ✅
+
+[대조군 — 끈 것이 그것뿐인지]
+ExceptionHandlerExceptionResolver 로그  → 0건                             ✅
+GET /api/nonexistent       → 404, "No resource found: ..."                ✅
+DELETE /api/auth/signup    → 405, "Method not supported: ..."             ✅
+POST /api/auth/login 실패  → 401, "Login failed: nosuchuser"              ✅
+```
+
+**대조군이 다시 핵심이었다.** 리졸버 로그가 0건이라는 것만으로는 "의도한 것만 껐다"와 "필요한 로그까지 죽였다"를 구분할 수 없다. 자체 로그를 가진 핸들러 넷이 모두 살아 있어야 설정이 정확히 겨냥됐음이 증명된다.
+
+### 도입 — Swagger UI (springdoc-openapi)
+
+**로드맵에 명시된 적이 없는 항목이다.** 금지 목록(Redis / Broker 등)에도 없고 도입 시점도 정해져 있지 않은, 로드맵이 다루지 않는 개발 도구다. 회원가입/로그인을 브라우저에서 직접 호출해 검증하기 위해 도입했다.
+
+```text
+springdoc-openapi-starter-webmvc-ui:2.8.13
+/swagger-ui.html · 스펙은 /api-docs
+```
+
+- **검증 제약이 스펙에 자동 반영된다.** `@Size` / `@Pattern` / `@NotBlank`가 `minLength` / `pattern` / `required`로 나간다. 문서를 따로 관리하지 않아도 코드와 어긋나지 않고, 반대로 어노테이션을 빠뜨리면 문서에도 안 나오므로 검증 누락을 드러내는 도구이기도 하다
+- **`AccessLogFilter`가 swagger 요청을 제외한다.** 페이지 한 번에 정적 리소스를 십수 건 요청하므로, 그대로 두면 액세스 로그에서 실제 API 요청이 묻힌다
+- **`@Schema(example)`이 필요하다.** example이 없으면 Swagger UI가 `pattern` 정규식을 역으로 실행해(RandExp) 무작위 문자열을 생성한다. `^[^A-Z]*$`처럼 부정 문자 클래스면 읽을 수 없는 예시가 나온다
+- **운영 노출 여부는 프로파일 도입 시점에 정리한다.** 지금은 무조건 켜져 있다. `UserMapper` 로그 레벨과 같은 항목이며, Docker/CI(Phase 4~5)에서 프로파일을 나눌 때 `springdoc.api-docs.enabled: false`를 함께 옮긴다
 
 ### Phase 1에서 미룬 항목 중 이 Phase에서 처리할 것
 
@@ -548,31 +717,26 @@ Phase 1의 예외 처리 대상 중 Unauthorized / Forbidden은 Phase 2에서, C
 
 ## 확인이 필요한 것
 
-- **`GlobalExceptionHandler`의 세 핸들러가 로그를 남기지 않는다** (2026-08-19 로그 검증 중 발견). Phase 1 기존 항목이며 이번 변경과 무관하므로 커밋 범위를 섞지 않고 별도로 처리한다.
+- **`GlobalExceptionHandler`의 NotFound 로그 문구에 접두사가 두 번 찍힌다.** 예외 메시지에 이미 접두사가 들어 있다.
 
     ```text
-    로그 있음   HttpMessageNotReadable · Exception · NoResourceFound
-                MethodNotSupported · LoginIdAlreadyExists
-    로그 없음   ProjectNotFoundException · TaskNotFoundException
-                MethodArgumentNotValidException  ← VALIDATION_FAILED
+    WARN - Project not found: Project not found: 999999
+    WARN - Task not found: Task not found: 999999
     ```
 
-    Phase 1의 "4xx는 `WARN` + 메시지만" 정책과 어긋난다. 404가 로그에 보이는 것은 Spring의 `ExceptionHandlerExceptionResolver`가 대신 남기기 때문이며, 프레임워크 내부 로거라 메시지 형식을 우리가 통제하지 않는다.
+    `InvalidCredentialsException`은 `super(loginId)`로 바꿔 해결했지만, 이 두 예외는 `e.getMessage()`가 **응답 body에도** 쓰이므로 같은 방법을 쓸 수 없다(`{"message": "999999"}`가 되어 버린다). 핸들러 쪽 로그 문구를 바꾸는 것이 맞다. 로그만 지저분한 문제라 급하지 않다.
 
-    특히 `VALIDATION_FAILED`는 **어떤 필드가 왜 실패했는지가 로그에 전혀 없다.** 400 문의를 requestId로 추적할 근거가 없다.
-
-    ```text
-    A안  세 곳에 log.warn 추가                     다른 핸들러와 일관, 정책 유지
-    B안  "기대되는 4xx는 로깅하지 않는다"를 명시    404가 흔해 노이즈라는 판단
-    ```
-
-    최소한 `VALIDATION_FAILED`는 A안이 맞다고 본다. NotFound는 B안도 합리적이다.
-
+- **프로젝트 삭제가 500을 낼 수 있다.** `tasks.project_id`에 `ON DELETE`가 지정돼 있지 않아, 소속 Task가 있는 프로젝트를 삭제하면 FK 제약 위반이 난다. `DataIntegrityViolationException` 핸들러가 없어 catch-all로 떨어져 500이 된다. 사용자 입력이 만든 예상 가능한 실패가 서버 오류로 나가는 셈이다. 아래 "해소된 항목"의 TOCTOU와 같은 계열이며, Conflict 매핑을 설계할 때 함께 다룬다.
 
 - `@AssertTrue` 교차 검증의 오류 `field`가 메서드명에서 유래한 `endDateAfterStartDate`로 나간다. 실제 입력 필드명(`endDate`)과 달라 화면에서 입력창을 특정할 수 없다. UX 단계(Part B / Phase F5)에서 프론트 매핑을 두거나 클래스 레벨 커스텀 제약으로 `field`를 직접 지정해야 한다.
 
 ## 해소된 항목
 
+- **`GlobalExceptionHandler`의 세 핸들러가 로그를 남기지 않던 문제** (2026-08-19 발견) — **A안으로 해결** (2026-08-20)
+    - `ProjectNotFoundException` · `TaskNotFoundException` · `MethodArgumentNotValidException` 세 곳에 `log.warn` 추가
+    - 별도로 처리하려던 항목이지만, 평문 비밀번호 노출 대응에서 `ExceptionHandlerExceptionResolver`를 꺼야 했고 **끄는 순간 404 로그가 사라지므로** 함께 처리할 수밖에 없었다
+    - B안(기대되는 4xx는 로깅하지 않는다)은 택하지 않았다. 리졸버를 끈 이상 아무도 남기지 않게 되어 관측이 후퇴한다
+    - `VALIDATION_FAILED`는 이제 어떤 필드가 왜 실패했는지 로그에 남는다. 값은 남지 않는다
 - `TaskService`가 존재하지 않는 `projectId`를 검증하지 않아 FK 위반이 500으로 나가던 문제 — **해결**
     - `ProjectMapper.existsById()` 추가 (`SELECT EXISTS(SELECT 1 ...)`). 존재 여부만 필요하므로 `findById` 재사용 대신 전용 쿼리를 만들었다
     - `TaskService`가 `ProjectMapper`를 직접 주입받는다. `ProjectService`를 거치면 존재 확인만 필요한데 `ProjectResponse` DTO를 만들어 버리고, 서비스 간 순환 참조 위험이 생긴다

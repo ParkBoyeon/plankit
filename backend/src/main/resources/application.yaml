@@ -23,6 +23,15 @@ mybatis:
   configuration:
     map-underscore-to-camel-case: true  # start_date → startDate 자동 변환
 
+springdoc:
+  api-docs:
+    path: /api-docs          # OpenAPI 스펙(JSON) 경로
+  swagger-ui:
+    path: /swagger-ui.html   # 이 주소로 접속한다 (실제 UI는 /swagger-ui/index.html)
+    operations-sorter: method
+    tags-sorter: alpha
+    display-request-duration: true
+
 logging:
   level:
     root: INFO

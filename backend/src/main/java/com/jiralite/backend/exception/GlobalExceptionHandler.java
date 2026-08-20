@@ -142,4 +142,18 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.error(response));
     }
 
+    @ExceptionHandler(InvalidCredentialsException.class)
+    public ResponseEntity<ApiResponse<Void>> handleValidationCredentials (InvalidCredentialsException e) {
+        ErrorResponse response = ErrorResponse.of(
+                "INVALID_CREDENTIALS",
+                "로그인 정보가 일치하지 않습니다."
+        );
+
+        log.warn("Login failed: {}", e.getMessage());
+
+        return ResponseEntity
+                .status(HttpStatus.UNAUTHORIZED)
+                .body(ApiResponse.error(response));
+    }
+
 }

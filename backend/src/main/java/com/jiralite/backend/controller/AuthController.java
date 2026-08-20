@@ -1,8 +1,6 @@
 package com.jiralite.backend.controller;
 
-import com.jiralite.backend.dto.ApiResponse;
-import com.jiralite.backend.dto.SignupRequest;
-import com.jiralite.backend.dto.SignupResponse;
+import com.jiralite.backend.dto.*;
 import com.jiralite.backend.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -30,5 +28,15 @@ public class AuthController {
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<SignupResponse> signup(@RequestBody @Valid SignupRequest signupRequest) {
         return ApiResponse.success(userService.signup(signupRequest));
+    }
+
+    @Operation(
+            summary = "로그인",
+            description = "로그인 ID와 비밀번호를 검증한다."
+    )
+    @PostMapping("/login")
+    public ApiResponse<Void> login(@RequestBody @Valid LoginRequest loginRequest) {
+        userService.login(loginRequest);
+        return ApiResponse.success(null);
     }
 }

@@ -21,4 +21,10 @@
         )
     </select>
 
+    <select id="findByLoginId" resultType="User">
+        SELECT ID, EMAIL, PASSWORD, NAME, ROLE, LOGIN_ID
+        FROM USERS
+        WHERE LOGIN_ID = #{loginId}
+    </select>
+
 </mapper>

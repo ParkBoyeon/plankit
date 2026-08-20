@@ -41,3 +41,6 @@ logging:
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%X{requestId:-system}] [%thread] %-5level %logger{36} - %msg%n"
 
+jwt:
+  secret: ${JWT_SECRET:jira-lite-local-dev-secret-key-do-not-use-in-production}
+  access-token-expiration: 30m

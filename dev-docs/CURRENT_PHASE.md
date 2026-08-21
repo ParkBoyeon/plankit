@@ -656,9 +656,9 @@ loginId / password 공백 → 400 (검증이 인증보다 먼저)               
 
 못 막는 것은 **엔트로피**다. 개발용 `jira-lite-local-dev-secret-key-do-not-use-in-production`은 55바이트지만 읽을 수 있는 영어 문구라 실제 추측 난이도는 길이가 시사하는 것보다 훨씬 낮다. `@Size`는 이것을 통과시킨다. 개발용으로는 문제없다. 아래 "확인이 필요한 것"에 운영 항목으로 남긴다.
 
-### 미결 — JWT 검증 필터 / Spring Security 설계 (2026-08-21 논의, 결정 보류)
+### 확정 — JWT 검증 필터 / Spring Security 설계 (구현 전, 2026-08-21)
 
-**다음 작업의 설계다. 아직 아무것도 확정하지 않았다.** 결정되면 이 절을 "확정 —"으로 바꾸고 근거를 채운다.
+**다음 작업의 설계다. 구현 전에 결정만 고정한다.** Access Token / Refresh Token과 같은 방식이다.
 
 #### 스타터 추가의 파급 (결정과 무관하게 발생하는 것)
 
@@ -674,21 +674,22 @@ CSRF 보호 활성화          POST /api/auth/login 이 403이 된다
 - **CSRF를 끄더라도 "왜 지금은 꺼도 되는가"를 기록해야 한다.** 근거는 "쿠키를 쓰지 않으므로 CSRF 표적이 아니다"인데, **Refresh Token을 쿠키로 넣는 순간 이 전제가 깨진다.** 근거를 안 남기면 그때 재판단할 계기가 없다
 - **CORS는 Security 필터 체인에서 따로 처리해야 한다.** 현재 `WebConfig`의 설정은 MVC 레벨이고 Security 필터가 그보다 바깥이라, Security가 먼저 거절하면 CORS 헤더 없이 응답이 나간다. **브라우저에는 "CORS 에러"로 보이고 실제 원인인 401은 어디에도 나타나지 않는다.** 프리플라이트(`OPTIONS`)도 인증 없이 오므로 함께 막힌다
 
-#### 정할 것 5가지
+#### 결정 5가지 (2026-08-21 확정)
 
 ```text
-1. UserDetailsService 도입 여부      A안 도입 안 함 / B안 표준 경로     (A안 권장)
-2. 토큰 검증 실패 처리                A안 통과 후 인가가 판단 / B안 즉시 401  (A안 권장)
-3. Authentication의 principal        A안 User 도메인 / B안 userId만 / C안 AuthUser record  (C안 권장)
-4. AccessDeniedHandler(403)          이번 포함 / Authorization 단계로   (미루기 권장)
-5. Swagger 경로 permitAll            열기 / 막기                       (열고 TODO 추가 권장)
+1. UserDetailsService          도입하지 않는다
+2. 토큰 검증 실패              SecurityContext를 채우지 않고 통과시킨다
+3. Authentication의 principal  AuthUser(Long id, UserRole role)
+4. AccessDeniedHandler(403)    이번에 구현하지 않는다 → Authorization 단계
+5. Swagger 경로                permitAll. 운영 노출은 프로파일 도입 시점의 TODO
 ```
 
-**1번이 가장 무겁다.** 나머지는 되돌리기 쉽지만 1번은 인증 구조 전체의 모양을 정하고 Refresh Token 설계에도 영향을 준다.
+**1번이 가장 무거운 결정이었다.** 나머지 넷은 되돌리기 쉽지만 1번은 인증 구조 전체의 모양을 정하고 Refresh Token 설계에도 영향을 준다.
 
 - **A안(도입 안 함)의 근거** — `UserDetailsService`는 "자격 증명으로 사용자를 찾아 비밀번호를 대조한다"를 위한 추상화인데, JWT 검증 시점에는 비밀번호가 관여하지 않는다. 필요한 것은 "이 id의 사용자가 아직 유효한가"뿐이라 **용도가 맞지 않는 추상화를 끼워 넣는 꼴**이 된다. `ProjectService`를 interface+impl로 나누지 않은 것과 같은 판단이다
     - 이미 `UserService.login()`이 조회와 BCrypt 대조를 직접 한다. 도입하면 인증 경로가 둘로 보인다
-- **로드맵과의 관계를 함께 기록해야 한다.** 로드맵 §4-A Phase 2는 "Spring Security를 사용해 인증과 인가의 흐름을 이해한다"고 요구한다. A안을 택해도 `SecurityFilterChain`, 필터 체인 순서, `SecurityContextHolder`, `AuthenticationEntryPoint`, `@PreAuthorize`는 모두 Security의 것을 쓰고 **안 쓰는 것은 `UserDetailsService` 하나뿐**이라는 점을 근거로 남긴다. 다만 "표준 경로를 한 번 겪어보는 것" 자체를 학습 목적으로 본다면 B안도 방어된다 — 사용자가 판단할 문제다
+- **로드맵과의 관계.** 로드맵 §4-A Phase 2는 "Spring Security를 사용해 인증과 인가의 흐름을 이해한다"고 요구한다. 이 결정을 택해도 `SecurityFilterChain`, 필터 체인 순서, `SecurityContextHolder`, `AuthenticationEntryPoint`, `@PreAuthorize`는 모두 Security의 것을 쓰고 **안 쓰는 것은 `UserDetailsService` 하나뿐**이므로 로드맵의 요구를 충족한다고 본다
+    - 검토했으나 택하지 않은 것: **표준 경로(B안)를 한 번 겪어보는 것 자체를 학습 목적으로 삼는 방향.** 방어 가능한 선택이었으나, 용도가 맞지 않는 추상화를 학습을 위해 끼워 넣는 것보다 위의 판단을 우선했다
 - **2번 A안의 근거** — B안(필터가 즉시 401)은 `permitAll` 경로까지 막는다. 프론트가 인터셉터로 모든 요청에 토큰을 붙이면, **만료된 토큰을 든 채로 다시 로그인하려는 순간 로그인이 401로 막혀 갱신도 재로그인도 못 하는 상태**가 된다. A안은 "필터는 판단하지 않는다 — 누구를 막을지는 인가 설정이 결정한다"로 관심사가 나뉜다
     - A안에서도 실패 사유는 로그로 남긴다: 헤더 없음(정상) / Bearer 형식 아님 / 서명 불일치 / 만료 / `sub` 파싱 실패. **토큰 값 자체는 남기지 않는다** (BCrypt 해시·평문 비밀번호와 같은 자리)
 - **3번 C안의 근거** — A안은 컨트롤러가 도메인에 접근하게 되고 `password` 해시가 `SecurityContext`에 상주한다. B안은 role이 필요할 때 재조회가 생긴다. 어차피 role을 매 요청 조회하기로 했으므로 **조회한 값을 버리지 않고 담는** C안이 낫다. Phase 2-A의 Ownership 검사가 이 값을 쓴다
@@ -709,7 +710,7 @@ requestId     넣지 않는다 (4xx에는 넣지 않는 기존 규칙 유지)
 
 **여기서 Phase 1에서 미뤄둔 검증 항목이 닫힌다** — `RequestIdFilter`의 `@Order`(`HIGHEST_PRECEDENCE + 10`)가 Security 기본값(-100)보다 앞이라는 전제. 계산상으로는 앞이지만 **실제 401 응답의 헤더와 로그로 확인**하는 것이 이 항목의 요지다.
 
-#### 열어둘 경로 (미확정)
+#### 열어둘 경로
 
 ```text
 permitAll      POST /api/auth/signup, POST /api/auth/login
@@ -843,6 +844,7 @@ springdoc-openapi-starter-webmvc-ui:2.8.13
 - **`AccessLogFilter`가 swagger 요청을 제외한다.** 페이지 한 번에 정적 리소스를 십수 건 요청하므로, 그대로 두면 액세스 로그에서 실제 API 요청이 묻힌다
 - **`@Schema(example)`이 필요하다.** example이 없으면 Swagger UI가 `pattern` 정규식을 역으로 실행해(RandExp) 무작위 문자열을 생성한다. `^[^A-Z]*$`처럼 부정 문자 클래스면 읽을 수 없는 예시가 나온다
 - **운영 노출 여부는 프로파일 도입 시점에 정리한다.** 지금은 무조건 켜져 있다. `UserMapper` 로그 레벨과 같은 항목이며, Docker/CI(Phase 4~5)에서 프로파일을 나눌 때 `springdoc.api-docs.enabled: false`를 함께 옮긴다
+    - **2026-08-21 추가 — 끌 곳이 두 군데가 된다.** Spring Security에서 `/swagger-ui/**`, `/api-docs/**`를 `permitAll`로 열기로 했으므로, 운영에서는 springdoc 설정과 Security 경로 허용을 **함께** 닫아야 한다. 한쪽만 닫으면 스펙은 막혔는데 경로는 열려 있거나 그 반대가 된다
 
 ### Phase 1에서 미룬 항목 중 이 Phase에서 처리할 것
 

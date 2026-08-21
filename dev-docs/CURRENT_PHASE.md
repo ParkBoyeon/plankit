@@ -49,16 +49,24 @@ users 테이블 (V2 Migration)              ✅ 완료
   ↓
 로그인 2단계 — Access Token 발급         ✅ 완료 (실제 발급 토큰 검증 완료)
   ↓
-Refresh Token (HttpOnly Cookie)          ← 다음
-  ↓
-Spring Security 설정 / JWT 검증 필터
+Spring Security 설정 / JWT 검증 필터      ← 다음
   ↓
 Authentication (인증)
   ↓
 Authorization (Role: USER / ADMIN)
   ↓
-[Phase 2-A] projects.owner_id (V4 Migration) + Ownership 검사
+Refresh Token (HttpOnly Cookie) + 로그아웃
+  ↓
+[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
+
+**2026-08-21에 Refresh Token의 위치를 뒤로 옮겼다** (사용자 결정). 이전에는 Access Token 바로 다음이었다.
+
+Refresh Token이 존재하는 이유는 Access Token이 **거절당하기 때문**인데, 검증 필터가 없는 동안에는 만료된 토큰을 들고 가도 모든 API가 200을 준다. 그 상태에서 만들면 `/api/auth/refresh`가 새 토큰을 뱉는 것까지만 확인되고, **정작 이 기능의 전부인 "만료 → 401 → 갱신 → 재시도"를 검증할 수 없다.**
+
+로그인을 1·2단계로 쪼갠 것, Refresh를 로그인에서 떼어낸 것과 같은 판단이다 — 검증되지 않은 것 위에 얹지 않는다. 결과적으로 이 순서는 로드맵 §4-A Phase 2의 구현 순서(`Access Token → Spring Security → JWT 검증 → Authentication → Authorization`)와 정확히 일치하며, 로드맵이 위치를 지정하지 않은 "필요한 경우 Refresh Token을 추가한다"를 그 뒤에 붙인 형태다.
+
+Refresh Token 테이블이 V4를 쓰게 되므로 Phase 2-A의 `projects.owner_id`는 V5가 된다.
 
 ## Phase 2 진행 상황
 
@@ -179,6 +187,8 @@ DB의 password 컬럼                   → $2a$10$ 로 시작하는 60자 해�
 영향             V3 마이그레이션 추가. 회원가입 API에 login_id 입력이 늘고
                  EmailAlreadyExistsException이 대체된다.
                  Phase 2-A의 projects.owner_id는 V4로 밀린다
+                 (이후 Refresh Token 테이블이 V4를 차지해 V5로 다시 밀렸다.
+                  위 "남은 작업" 참조)
 ```
 
 **검토했으나 채택하지 않은 것**
@@ -450,8 +460,9 @@ email "   "  → 400  (@Email이 먼저 차단한다)
 - **TTL 30분**, HS256(대칭키). 검증자와 발급자가 분리될 때 의미가 생기는 RS256은 API Gateway 단계의 이야기다
     - **키가 설정되지 않으면 기동 실패(fail fast).** 랜덤 키 자동 생성은 재시작마다 기존 토큰을 무효화하면서 원인을 숨긴다. Flyway `baseline-on-migrate`에서 얻은 교훈과 같다 — "기동 실패는 신호다. 그 신호를 끄는 옵션을 켜두지 않는다"
 - **Access Token은 응답 body → 프론트 메모리(Pinia), Refresh Token은 HttpOnly Cookie**
-    - **Refresh는 이번 단계에서 하지 않고 바로 다음 작업으로 분리한다.** Access Token 발급이 검증되지 않은 상태에서 갱신 흐름을 얹으면 문제가 생겼을 때 원인 분리가 안 된다 (로드맵 §2)
-    - Refresh 도입 시 딸려오는 것: 저장 테이블(V4 이후), 회전과 재사용 탐지, `/api/auth/refresh`, 로그아웃, `allowCredentials` / 쿠키 `Path` 스코프 / `SameSite` / CSRF 검토
+    - **Refresh는 이번 단계에서 하지 않고 분리한다.** Access Token 발급이 검증되지 않은 상태에서 갱신 흐름을 얹으면 문제가 생겼을 때 원인 분리가 안 된다 (로드맵 §2)
+        - 당시에는 "바로 다음 작업"으로 뒀으나, 2026-08-21에 **Authorization 이후로 다시 미뤘다.** 같은 논리를 한 단계 더 적용한 결과다 — 토큰을 거절하는 주체(검증 필터)가 없으면 갱신 흐름도 검증할 수 없다. 위 "남은 작업" 참조
+    - Refresh 도입 시 딸려오는 것: 저장 테이블(V4), 회전과 재사용 탐지, `/api/auth/refresh`, 로그아웃, `allowCredentials` / 쿠키 `Path` 스코프 / `SameSite` / CSRF 검토 → 아래 "확정 — Refresh Token 설계"에서 확정했다
 - **로그인 요청 DTO를 새로 만든다.** 기존 `UserRequest` → `SignupRequest` 리네이밍
     - 재사용하면 회원가입의 `@Size(min=8)`이 로그인에도 걸린다. 비밀번호 정책을 강화한 순간 기존 사용자가 **401이 아니라 400**을 받는다. 정책은 가입 시점의 규칙인데 인증 시점에 적용되는 셈. 로그인은 `@NotBlank` 정도면 충분하다
 - **응답은 토큰만.** 사용자 정보를 함께 주면 프론트가 편하지만 "내 정보" API가 아직 없다. 필요해지는 시점에 추가한다 (§9)
@@ -644,6 +655,119 @@ loginId / password 공백 → 400 (검증이 인증보다 먼저)               
 `JwtProperties.secret`의 `@Size(min = 32)`는 **문자 수**를 센다. HS256이 요구하는 것은 **32바이트**다. 처음에는 이 둘이 어긋날 수 있다고 봤지만, UTF-8에서는 어떤 문자든 최소 1바이트이므로 `바이트 수 ≥ 문자 수`가 항상 성립한다. **32자를 통과했으면 32바이트는 보장된다.** 길이에 관해서는 이 검증으로 충분하다.
 
 못 막는 것은 **엔트로피**다. 개발용 `jira-lite-local-dev-secret-key-do-not-use-in-production`은 55바이트지만 읽을 수 있는 영어 문구라 실제 추측 난이도는 길이가 시사하는 것보다 훨씬 낮다. `@Size`는 이것을 통과시킨다. 개발용으로는 문제없다. 아래 "확인이 필요한 것"에 운영 항목으로 남긴다.
+
+### 미결 — JWT 검증 필터 / Spring Security 설계 (2026-08-21 논의, 결정 보류)
+
+**다음 작업의 설계다. 아직 아무것도 확정하지 않았다.** 결정되면 이 절을 "확정 —"으로 바꾸고 근거를 채운다.
+
+#### 스타터 추가의 파급 (결정과 무관하게 발생하는 것)
+
+`spring-boot-starter-security`를 추가하는 순간 자동 설정이 켜지고, 손대지 않은 기존 API가 전부 영향을 받는다.
+
+```text
+모든 요청에 인증 요구      Project/Task API 10개가 401
+폼 로그인 / 기본 사용자     /login 리다이렉트, 콘솔에 랜덤 비밀번호
+CSRF 보호 활성화          POST /api/auth/login 이 403이 된다
+세션 생성                 JSESSIONID. STATELESS를 지정하지 않으면 JWT와 이중 상태가 된다
+```
+
+- **CSRF를 끄더라도 "왜 지금은 꺼도 되는가"를 기록해야 한다.** 근거는 "쿠키를 쓰지 않으므로 CSRF 표적이 아니다"인데, **Refresh Token을 쿠키로 넣는 순간 이 전제가 깨진다.** 근거를 안 남기면 그때 재판단할 계기가 없다
+- **CORS는 Security 필터 체인에서 따로 처리해야 한다.** 현재 `WebConfig`의 설정은 MVC 레벨이고 Security 필터가 그보다 바깥이라, Security가 먼저 거절하면 CORS 헤더 없이 응답이 나간다. **브라우저에는 "CORS 에러"로 보이고 실제 원인인 401은 어디에도 나타나지 않는다.** 프리플라이트(`OPTIONS`)도 인증 없이 오므로 함께 막힌다
+
+#### 정할 것 5가지
+
+```text
+1. UserDetailsService 도입 여부      A안 도입 안 함 / B안 표준 경로     (A안 권장)
+2. 토큰 검증 실패 처리                A안 통과 후 인가가 판단 / B안 즉시 401  (A안 권장)
+3. Authentication의 principal        A안 User 도메인 / B안 userId만 / C안 AuthUser record  (C안 권장)
+4. AccessDeniedHandler(403)          이번 포함 / Authorization 단계로   (미루기 권장)
+5. Swagger 경로 permitAll            열기 / 막기                       (열고 TODO 추가 권장)
+```
+
+**1번이 가장 무겁다.** 나머지는 되돌리기 쉽지만 1번은 인증 구조 전체의 모양을 정하고 Refresh Token 설계에도 영향을 준다.
+
+- **A안(도입 안 함)의 근거** — `UserDetailsService`는 "자격 증명으로 사용자를 찾아 비밀번호를 대조한다"를 위한 추상화인데, JWT 검증 시점에는 비밀번호가 관여하지 않는다. 필요한 것은 "이 id의 사용자가 아직 유효한가"뿐이라 **용도가 맞지 않는 추상화를 끼워 넣는 꼴**이 된다. `ProjectService`를 interface+impl로 나누지 않은 것과 같은 판단이다
+    - 이미 `UserService.login()`이 조회와 BCrypt 대조를 직접 한다. 도입하면 인증 경로가 둘로 보인다
+- **로드맵과의 관계를 함께 기록해야 한다.** 로드맵 §4-A Phase 2는 "Spring Security를 사용해 인증과 인가의 흐름을 이해한다"고 요구한다. A안을 택해도 `SecurityFilterChain`, 필터 체인 순서, `SecurityContextHolder`, `AuthenticationEntryPoint`, `@PreAuthorize`는 모두 Security의 것을 쓰고 **안 쓰는 것은 `UserDetailsService` 하나뿐**이라는 점을 근거로 남긴다. 다만 "표준 경로를 한 번 겪어보는 것" 자체를 학습 목적으로 본다면 B안도 방어된다 — 사용자가 판단할 문제다
+- **2번 A안의 근거** — B안(필터가 즉시 401)은 `permitAll` 경로까지 막는다. 프론트가 인터셉터로 모든 요청에 토큰을 붙이면, **만료된 토큰을 든 채로 다시 로그인하려는 순간 로그인이 401로 막혀 갱신도 재로그인도 못 하는 상태**가 된다. A안은 "필터는 판단하지 않는다 — 누구를 막을지는 인가 설정이 결정한다"로 관심사가 나뉜다
+    - A안에서도 실패 사유는 로그로 남긴다: 헤더 없음(정상) / Bearer 형식 아님 / 서명 불일치 / 만료 / `sub` 파싱 실패. **토큰 값 자체는 남기지 않는다** (BCrypt 해시·평문 비밀번호와 같은 자리)
+- **3번 C안의 근거** — A안은 컨트롤러가 도메인에 접근하게 되고 `password` 해시가 `SecurityContext`에 상주한다. B안은 role이 필요할 때 재조회가 생긴다. 어차피 role을 매 요청 조회하기로 했으므로 **조회한 값을 버리지 않고 담는** C안이 낫다. Phase 2-A의 Ownership 검사가 이 값을 쓴다
+
+#### 401 응답 봉투 (`AuthenticationEntryPoint`)
+
+Security 필터는 DispatcherServlet 바깥이라 **`@RestControllerAdvice`를 타지 않는다.** 401 봉투를 만드는 곳이 두 군데가 된다.
+
+다만 `ApiResponse` / `ErrorResponse`가 `dto/`의 공용 record이므로 EntryPoint에서 그대로 조립해 `ObjectMapper`로 직렬화하면 된다. **봉투 구조가 두 벌로 갈라질 위험은 없다.**
+
+```text
+status        401
+contentType   application/json;charset=UTF-8   빠뜨리면 한글 메시지가 깨진다
+code          UNAUTHORIZED
+requestId     넣지 않는다 (4xx에는 넣지 않는 기존 규칙 유지)
+로그           WARN + 메시지만 (4xx 정책 유지)
+```
+
+**여기서 Phase 1에서 미뤄둔 검증 항목이 닫힌다** — `RequestIdFilter`의 `@Order`(`HIGHEST_PRECEDENCE + 10`)가 Security 기본값(-100)보다 앞이라는 전제. 계산상으로는 앞이지만 **실제 401 응답의 헤더와 로그로 확인**하는 것이 이 항목의 요지다.
+
+#### 열어둘 경로 (미확정)
+
+```text
+permitAll      POST /api/auth/signup, POST /api/auth/login
+               /swagger-ui/**, /api-docs/**
+authenticated  나머지 전부
+```
+
+- **메서드까지 지정한다.** `/api/auth/**`를 통째로 열면 나중에 붙을 Refresh·로그아웃이 열린 채로 시작된다
+- **`/error` 주의** — Security가 막을 때 서블릿 컨테이너가 `/error`로 포워딩하면 원래 오류가 401로 덮인다. 2번 A안에서는 EntryPoint가 직접 응답을 쓰므로 포워딩이 없을 것으로 보이나 확인이 필요하다. 증상이 나오면 의심할 자리로 기억해둔다
+
+#### 확인해둘 함정
+
+```text
+필터에 @Component를 붙이면 두 번 실행된다
+  Boot가 서블릿 컨테이너에 자동 등록하고 Security 체인에도 등록되기 때문
+  기존 RequestIdFilter / AccessLogFilter는 체인 밖이라 @Component가 맞다
+  JwtAuthenticationFilter는 등록 방식을 의식해서 정해야 한다
+
+SessionCreationPolicy.STATELESS 미지정 시 세션이 생긴다
+  JWT를 쓰면서 JSESSIONID로도 인증되는 상태가 된다
+
+매 요청 DB 조회는 SQL 로그에 남지 않는다
+  UserMapper가 INFO로 눌려 있다 (BCrypt 해시 노출 방지)
+  "조회가 도는지" 로그로 확인하려 하면 안 보인다
+
+탈퇴/삭제된 사용자의 토큰
+  서명은 유효하나 DB에 행이 없다 → 401
+  role을 토큰에 넣지 않고 매 요청 조회하기로 한 이유가 이 경우다. 실제로 확인할 가치가 있다
+```
+
+### 확정 — Refresh Token 설계 (구현 전, 2026-08-21)
+
+**구현은 Authorization 이후다.** 위 "남은 작업" 참조. 여기서는 결정만 고정한다. Access Token 때 설계를 먼저 확정해두니 구현 중에 흔들리지 않았고, 같은 방식을 따른다.
+
+- **DB에 저장한다 (Stateful).** 저장하지 않고 서명된 JWT를 refresh로 쓰면 테이블은 없어도 되지만 **로그아웃이 불가능하고 탈취 시 만료까지 손쓸 수 없다**
+    - 같은 판단을 이미 한 번 했다 — `role`을 토큰에 넣지 않고 매 요청 DB를 조회하기로 한 것, 근거가 "토큰 무효화 문제를 애초에 만들지 않는다"였다. 저장하지 않는 refresh는 그 문제를 다시 만든다
+    - Access Token은 수명이 30분이라 못 죽여도 감당되지만, refresh는 수명이 길다. **같은 무상태성이라도 수명에 따라 대가가 다르다**
+- **토큰은 JWT가 아니라 `SecureRandom` 256비트 불투명(opaque) 문자열.** Access Token이 JWT인 이유는 서버가 DB 없이 검증하기 위해서인데, refresh는 어차피 DB를 본다. JWT일 이유가 사라진다
+    - JWT로 만들면 "payload에 뭘 담지"라는 고민이 생기는데 담을 게 없다. **의미 없는 값이라는 것이 이 토큰의 성질**이고 형태가 그걸 드러내는 편이 낫다
+- **DB에는 원문이 아니라 SHA-256 해시를 저장한다.** 원문 저장은 DB 유출 = 전 사용자 세션 탈취다 (비밀번호를 해시로 저장하는 것과 같은 논리)
+    - **BCrypt를 쓸 수 없다.** 비밀번호는 `loginId`로 행을 먼저 찾은 뒤 대조하므로 랜덤 salt가 문제되지 않지만, refresh는 쿠키의 토큰 값 하나로 **행을 찾아야 한다.** BCrypt는 같은 입력도 매번 해시가 달라 `WHERE`에 쓸 수 없고, 전부 꺼내 `matches()`를 돌리면 전체 스캔이 된다. SHA-256은 결정적이라 UNIQUE 인덱스로 쓸 수 있다
+    - **"SHA-256은 비밀번호에 쓰면 안 된다"와 모순되지 않는다. 차이는 알고리즘이 아니라 입력값의 엔트로피다.** 비밀번호는 사람이 만들어 추측 가능하므로 일부러 느린 해시로 무차별 대입을 비싸게 만든다. refresh는 `SecureRandom` 256비트라 추측 대상이 아니고, 갱신마다 BCrypt에 ~60ms를 쓰는 것은 낭비다
+- **회전(Rotation) + 재사용 탐지를 함께 구현한다.** 갱신 시 새 refresh를 발급하고 기존 것을 무효화하며, 이미 사용된 refresh가 다시 오면 탈취로 보고 해당 사용자의 토큰을 일괄 무효화한다
+    - **회전만 하고 탐지를 안 하면 상태가 이상해진다** — 탈취자가 먼저 갱신하면 정당한 사용자가 조용히 튕기고, 사용자는 다시 로그인하고, 탈취는 계속되며, 서버는 그 사건을 본 적이 없다. 둘은 세트다
+    - 탐지 방식은 **`family_id`** (로그인 1회 = 1 family). 사고 시 family 전체를 무효화하면 되므로 `replaced_by` 체인을 거슬러 오를 필요가 없다
+    - "회전 없이 만료까지 재사용"으로 시작해 나중에 붙이는 길은 택하지 않았다. 스키마와 흐름을 다시 짜야 하고, 이건 미래 대비용 추상화가 아니라 **이 기능의 본체**다
+- **로그아웃을 함께 구현한다.** 저장하기로 한 이상 거의 공짜로 따라온다 — 저장된 refresh 무효화 + 쿠키 삭제(`Max-Age=0`)
+    - **이미 발급된 Access Token은 최대 30분간 살아있다.** 무상태 검증의 대가이며 없앨 수 없다. 다만 `role`을 매 요청 DB에서 읽으므로 계정 삭제/권한 강등은 즉시 반영된다
+- **쿠키 속성** — `HttpOnly` 필수(JS가 읽으면 쿠키에 담은 의미가 없다), `Path=/api/auth/refresh`로 스코프 축소, `Max-Age`는 refresh 만료와 일치
+    - `Secure`는 운영 필수지만 개발 `localhost`는 http라 켜면 쿠키가 붙지 않는다. **환경별 분리가 필요하며, Swagger 노출 / `UserMapper` 로그 레벨 / `JWT_SECRET`과 같은 프로파일 묶음**이다
+    - **CORS와 SameSite는 다른 기준으로 판단한다** — `localhost:5173`과 `localhost:8092`는 CORS 기준으로는 다른 Origin(포트가 다르다)이지만 SameSite는 포트를 보지 않으므로 **같은 Site**다. 개발에서 `SameSite=Lax`로 동작하는 이유가 이것이다. 모르면 원인을 못 찾는다
+- **`WebConfig`에 `allowCredentials(true)`가 필요하다.** 없으면 브라우저가 쿠키를 싣지 않는다. 프론트는 `withCredentials: true`
+    - **`allowCredentials(true)`와 `allowedOrigins("*")`는 공존할 수 없다** (스프링이 기동 시 예외). 현재 Origin이 명시돼 있어 문제없지만, 나중에 누가 `*`로 바꾸면 그때 터진다
+- **CSRF — 쿠키를 택한 대가.** 브라우저가 쿠키를 자동으로 붙이므로 공격자 사이트가 `POST /api/auth/refresh`를 유발할 수 있다
+    - refresh 자체는 피해가 제한적이다. **새 Access Token은 응답 body로 나가고 CORS가 다른 Origin의 응답 읽기를 막는다.** 공격자가 할 수 있는 건 강제 회전 정도다
+    - **로그아웃은 다르다.** CSRF로 호출되면 강제 로그아웃이라는 실제 피해가 있다. `SameSite` + `Path`로 어디까지 막히고 무엇이 남는지 구현 시점에 정리한다
+- **만료된 행 정리(스케줄러)는 범위 밖.** TODO
+- **프론트의 동시 갱신 문제는 인지하되 이번 범위 밖.** 여러 요청이 동시에 401을 받으면 refresh를 동시에 여러 번 호출하고, 회전 때문에 서로를 무효화한다. 프론트에서 refresh 호출을 하나로 묶어야 한다 (Part B)
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 

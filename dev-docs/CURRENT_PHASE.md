@@ -47,9 +47,9 @@ users 테이블 (V2 Migration)              ✅ 완료
   ↓
 로그인 1단계 — 자격 증명 검증            ✅ 완료 (토큰 없이 200 / 401)
   ↓
-로그인 2단계 — Access Token 발급         ← 다음
+로그인 2단계 — Access Token 발급         ✅ 완료 (실제 발급 토큰 검증 완료)
   ↓
-Refresh Token (HttpOnly Cookie)
+Refresh Token (HttpOnly Cookie)          ← 다음
   ↓
 Spring Security 설정 / JWT 검증 필터
   ↓
@@ -442,7 +442,7 @@ email "   "  → 400  (@Email이 먼저 차단한다)
 
 ### 확정 — 로그인 / Access Token 설계 (구현 전)
 
-구현 전에 내린 결정이다. **1단계(자격 증명 검증)는 이 결정대로 구현·검증을 마쳤고, 토큰 관련 항목은 아직 코드가 없다.** 아래 "완료 — 로그인 1단계" 참조.
+구현 전에 내린 결정이다. **Access Token까지 이 결정대로 구현·검증을 마쳤다.** 아래 "완료 — 로그인 1단계" / "완료 — 로그인 2단계" 참조. Refresh Token 관련 항목은 아직 코드가 없다.
 
 - **`sub` = PK `id`** — email이나 login_id는 변경 가능한 값이라 토큰이 가리키는 대상이 사라질 수 있다. PK는 불변. 단 JWT 스펙상 `sub`는 문자열이므로 변환이 양쪽에 생기고, **파싱 실패도 "잘못된 토큰"으로 처리**해야 한다
 - **`role`을 토큰에 넣지 않고 매 요청 DB 조회** — 비용은 늘지만 탈퇴/권한강등이 즉시 반영된다. 토큰 무효화 문제를 애초에 만들지 않는 선택. 결과적으로 토큰에는 `sub` + `exp`만 담는다 (email / name도 넣지 않는다)
@@ -560,6 +560,91 @@ UserMapper SQL 로그 없음        findByLoginId의 Preparing/Parameters 없음
 
 설계 단계에서 "타이밍 공격 방어는 하지 않는다"고 결정했으므로 그대로 둔다. 다만 "샐 수 있다"가 이제 추정이 아니라 **측정값**이다. 나중에 더미 해시 비교를 넣을지 판단할 때 이 수치를 근거로 쓴다.
 
+### 완료 — 로그인 2단계 (Access Token 발급)
+
+1단계에서 예고한 대로 **손댄 곳은 반환 타입뿐이다.** 조회·대조·401 로직은 한 줄도 바뀌지 않았다.
+
+```text
+LoginResponse             String accessToken 단일 필드. of(String) 팩토리
+                          도메인을 받지 않으므로 from()이 아니라 of()
+JwtTokenProvider          security/ 패키지. @Component, 생성자에서 JwtProperties 주입
+  secretKey               생성자에서 1회 생성해 필드 보관
+  createAccessToken(Long) sub / iat / exp만 담아 서명한 문자열 반환
+validateCredentials()     void → User 반환 (조회는 여전히 1회)
+UserService.login()       void → LoginResponse
+AuthController.login()    ApiResponse<Void> → ApiResponse<LoginResponse>
+```
+
+`JwtTokenProvider`를 `config/`가 아니라 `security/`에 뒀다. `config/`의 다른 클래스(`WebConfig` / `JwtProperties`)는 **기동 시점에 설정을 구성**하는 것들이고, 이것은 요청마다 호출되어 실제 일을 하는 컴포넌트다. 다음 단계의 JWT 검증 필터가 같은 자리에 들어온다.
+
+**`SecretKey`를 생성자에서 만드는 이유는 재사용이 아니라 fail fast다.** `Keys.hmacShaKeyFor`는 키 길이를 검증하므로, 생성자에서 만들면 secret이 잘못됐을 때 첫 로그인이 아니라 **기동 시점에** 터진다. 짧은 secret으로 바꿔 기동 실패를 실제로 확인했다.
+
+#### 구현 중 실제로 밟은 함정 — 알고리즘이 조용히 바뀌어 있었다
+
+**결정은 HS256이었는데 실제로는 HS384로 서명되고 있었다.**
+
+```java
+.signWith(secretKey)   // ← 알고리즘 미지정
+```
+
+jjwt는 알고리즘을 명시하지 않으면 **주어진 키가 감당할 수 있는 가장 강한 HMAC 알고리즘을 고른다.**
+
+```text
+키 ≥ 512bit → HS512
+키 ≥ 384bit → HS384    개발용 secret 55바이트 = 440bit → 여기에 걸렸다
+키 ≥ 256bit → HS256
+```
+
+문제는 알고리즘이 무엇이냐가 아니라 **알고리즘이 secret 길이에 따라 조용히 바뀐다**는 점이다. 운영에서 `JWT_SECRET`을 64바이트로 바꾸면 HS512가 된다. 발급만 하는 지금은 아무 일도 나지 않지만, 검증 필터가 특정 알고리즘을 기대하도록 짜이면 **환경마다 다르게 터진다.**
+
+```java
+.signWith(secretKey, Jwts.SIG.HS256)   // 명시하면 키 길이와 무관하게 고정
+```
+
+명시하면 키가 모자랄 때 예외로 터진다. 이 프로젝트가 지켜온 fail fast와 같은 방향이다.
+
+**이 함정은 지금까지의 것들과 결이 다르다.** 로그 노출 2건은 *새어나간* 것이었고 로그를 보면 드러났다. 이건 **컴파일도 통과하고 요청도 200으로 성공하는데 결정과 다르게 동작한** 경우다. 발급된 토큰의 헤더를 직접 디코딩하기 전까지는 어디에도 나타나지 않았다.
+
+> 응답이 성공했다는 것은 **의도한 대로 동작했다는 증거가 아니다.** 나가는 값 자체를 열어봐야 하는 종류가 있다.
+
+#### 검증 기록 — Access Token (2026-08-21)
+
+발급된 토큰을 직접 디코딩해 확인:
+
+```text
+HEADER  : {"alg":"HS256"}                              결정과 일치 (수정 후)  ✅
+PAYLOAD : {"sub":"1","iat":...,"exp":...}
+  sub                 "1" — 문자열, PK 기준                                  ✅
+  role / email / name 없음 — payload는 누구나 읽는다는 전제 유지             ✅
+  exp - iat           1800초 = 30분, accessTokenExpiration 반영              ✅
+```
+
+실제 요청으로 확인:
+
+```text
+[정상]
+맞는 자격 증명    → 200, data.accessToken에 토큰 문자열                      ✅
+
+[실패 — 1단계 동작 유지]
+틀린 비밀번호     → 401 INVALID_CREDENTIALS (토큰 없음)                      ✅
+없는 아이디       → 401                                                      ✅
+loginId / password 공백 → 400 (검증이 인증보다 먼저)                         ✅
+
+[기동]
+짧은 secret       → 기동 실패 (fail fast 확인 후 원복)                       ✅
+
+[로그]
+로그 전체에서 "eyJ" 검색 → 0건                                               ✅
+```
+
+`AccessLogFilter`에는 **응답 body를 읽는 경로 자체가 없다.** method / uri / status / 소요시간만 남긴다. 토큰이 샐 자리가 구조적으로 없다는 것을 이번에 코드로 확인했다 (Phase 1에서 "로그인 요청 대비"로 만들어 둔 전제의 검증).
+
+#### `@Size(min = 32)`가 보장하는 것과 못 하는 것
+
+`JwtProperties.secret`의 `@Size(min = 32)`는 **문자 수**를 센다. HS256이 요구하는 것은 **32바이트**다. 처음에는 이 둘이 어긋날 수 있다고 봤지만, UTF-8에서는 어떤 문자든 최소 1바이트이므로 `바이트 수 ≥ 문자 수`가 항상 성립한다. **32자를 통과했으면 32바이트는 보장된다.** 길이에 관해서는 이 검증으로 충분하다.
+
+못 막는 것은 **엔트로피**다. 개발용 `jira-lite-local-dev-secret-key-do-not-use-in-production`은 55바이트지만 읽을 수 있는 영어 문구라 실제 추측 난이도는 길이가 시사하는 것보다 훨씬 낮다. `@Size`는 이것을 통과시킨다. 개발용으로는 문제없다. 아래 "확인이 필요한 것"에 운영 항목으로 남긴다.
+
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 
 로그인 1단계 검증 중 발견했다. **회원가입에서 비밀번호 검증에 실패하면 사용자가 보낸 평문이 그대로 로그에 남았다.**
@@ -640,7 +725,7 @@ springdoc-openapi-starter-webmvc-ui:2.8.13
 - `GlobalExceptionHandler`에 Unauthorized(401) / Forbidden(403) 추가
     - Spring Security의 인증/인가 실패는 필터 단계에서 발생해 `@RestControllerAdvice`를 타지 않는다. `AuthenticationEntryPoint` / `AccessDeniedHandler`로 `{success, data, error}` 봉투를 맞추는 설계가 필요하다
 - `RequestIdFilter`의 `@Order`가 Spring Security 기본값(-100)보다 앞이라는 전제를 실제 401 응답으로 검증한다 (Phase 1에서 미리 대비해 둔 항목)
-- `AccessLogFilter`가 로그인 요청의 body / query string을 남기지 않는다는 전제를 실제 로그로 검증한다
+- ~~`AccessLogFilter`가 로그인 요청의 body / query string을 남기지 않는다는 전제를 실제 로그로 검증한다~~ — **완료 (2026-08-21).** 로그인 응답의 Access Token까지 포함해 확인했다. 필터에 body를 읽는 경로 자체가 없다 (위 "완료 — 로그인 2단계" 참조)
 
 ## Phase 1 완료 기록 (Backend 기반)
 
@@ -716,6 +801,10 @@ Phase 1-B Flyway                               ✅
 Phase 1의 예외 처리 대상 중 Unauthorized / Forbidden은 Phase 2에서, Conflict는 해당 도메인 예외가 실제로 생기는 시점에 추가한다. 지금 시점에 던질 주체가 없어 미구현인 것이며 Phase 1의 미완료 항목으로 보지 않았다.
 
 ## 확인이 필요한 것
+
+- **운영 `JWT_SECRET`은 랜덤 바이트여야 한다.** 현재 개발용 secret은 읽을 수 있는 영어 문구이고, `@Size(min = 32)`는 길이만 보므로 이것을 통과시킨다 (위 "완료 — 로그인 2단계" 참조).
+    - 랜덤 바이트를 환경변수로 전달하려면 보통 base64로 인코딩한다. 그런데 지금 `JwtTokenProvider`는 `secret.getBytes(UTF_8)`이라 **base64 문자열을 디코딩하지 않고 문자 그대로 취급**한다. 동작은 하지만 "64바이트 랜덤 키"를 넣었다고 생각한 것과 실제 키가 달라진다. 운영 키를 도입하는 시점에 인코딩 규약을 정해야 한다
+    - Swagger 운영 노출 / `UserMapper` 로그 레벨과 같은 묶음이다. Docker/CI(Phase 4~5)에서 프로파일을 나눌 때 함께 정리한다
 
 - **`GlobalExceptionHandler`의 NotFound 로그 문구에 접두사가 두 번 찍힌다.** 예외 메시지에 이미 접두사가 들어 있다.
 

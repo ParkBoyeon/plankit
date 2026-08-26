@@ -49,7 +49,9 @@ users 테이블 (V2 Migration)              ✅ 완료
   ↓
 로그인 2단계 — Access Token 발급         ✅ 완료 (실제 발급 토큰 검증 완료)
   ↓
-Spring Security 설정 / JWT 검증 필터      ← 다음
+Spring Security 설정                     ✅ 완료 (실제 요청 6항목 검증 완료)
+  ↓
+JWT 검증 필터                            ← 다음
   ↓
 Authentication (인증)
   ↓
@@ -741,6 +743,73 @@ SessionCreationPolicy.STATELESS 미지정 시 세션이 생긴다
   role을 토큰에 넣지 않고 매 요청 조회하기로 한 이유가 이 경우다. 실제로 확인할 가치가 있다
 ```
 
+### 완료 — Spring Security 설정 (필터 없이 체인만, 2026-08-26)
+
+**JWT 검증 필터는 일부러 체인에 넣지 않았다.** 스타터 도입의 파급과 토큰 검증 로직을 한 번에 다루면 401이 났을 때 원인이 체인 설정 / 필터 / 토큰 파싱 세 곳으로 갈라진다. 로그인을 1·2단계로 쪼갠 것, Refresh를 뒤로 민 것과 같은 판단이다. 먼저 "인증 안 된 요청이 401이 된다"를 토큰 없이 확정했다.
+
+```text
+build.gradle              spring-security-crypto → spring-boot-starter-security 교체
+                          스타터가 crypto를 포함하므로 BCryptPasswordEncoder는 그대로 동작
+config/SecurityConfig     SecurityFilterChain 한 개 + CorsConfigurationSource 빈
+  csrf                    disable (근거를 코드 주석으로 남김)
+  formLogin / httpBasic   disable
+  sessionManagement       STATELESS
+  authorizeHttpRequests   POST /api/auth/signup, POST /api/auth/login (메서드까지 지정)
+                          /swagger-ui.html, /swagger-ui/**, /api-docs/**
+                          anyRequest().authenticated()
+  exceptionHandling       JwtAuthenticationEntryPoint
+security/JwtAuthenticationEntryPoint
+                          401 + application/json;charset=UTF-8 + ApiResponse.error 봉투 직접 작성
+                          WARN 로그는 method / URI 만 (Authorization 헤더 값은 남기지 않는다)
+config/WebConfig          삭제
+```
+
+#### CORS를 `CorsConfigurationSource` 빈 하나로 합쳤다 (`WebConfig` 삭제)
+
+Security 필터가 DispatcherServlet보다 바깥이라 MVC 레벨 설정은 Security가 거절한 응답에 적용되지 않는다. 두 벌을 유지하면 **설정이 두 개인데 어느 쪽이 먹는지 모르는 상태**가 된다 — 설정이 없는 것보다 나쁘다. `CLAUDE.md`의 CORS 절도 함께 갱신했다.
+
+옮기면서 밟은 것: **`CorsRegistry`와 `CorsConfiguration`은 기본값이 다르다.** 전자는 미지정 시 기본값이 채워지지만 `new CorsConfiguration()`은 전 필드가 null이라 아무것도 허용되지 않는다. 옮길 때 원래 명시돼 있지 않던 값(`maxAge` 등)까지 직접 써야 했다.
+
+`allowCredentials`는 **`false`로 둔다.** 쿠키를 하나도 쓰지 않는 지금 켜면 얻는 것이 없고, CSRF를 끈 근거("쿠키를 쓰지 않으므로")와 설정이 어긋난 채 남는다. 무엇보다 Refresh Token을 쿠키로 넣을 때 `false → true`로 바꾸는 그 순간이 CSRF 재판단과 프론트 `withCredentials`를 강제로 떠올리게 하는 자리다. 미리 켜두면 그때 아무것도 걸리지 않는다.
+
+#### 구현 중 실제로 밟은 함정 — Swagger 진입 경로가 매처에 안 걸렸다
+
+```text
+/swagger-ui/index.html   200   ← 매처 /swagger-ui/** 에 걸린다
+/swagger-ui.html         401   ← 진입 경로. 점(.)이지 슬래시(/)가 아니라 안 걸린다
+```
+
+`application.yaml`의 `springdoc.swagger-ui.path`가 `/swagger-ui.html`이고, 브라우저는 이 주소로 먼저 들어간다. **`/swagger-ui/index.html`을 직접 치면 열리기 때문에 "Swagger는 열린다"고 착각하기 쉬운 자리다.** 세 경로(`/swagger-ui.html`, `/swagger-ui/index.html`, `/api-docs`)를 따로 찍어서 발견했다.
+
+매처에 `/swagger-ui.html`을 추가해 해결했다. 설정을 코드에 맞추려고 `swagger-ui.path`를 바꾸는 길도 있었지만 순서가 거꾸로다.
+
+#### 검증 기록 — Spring Security 설정 (실제 요청, 2026-08-26)
+
+```text
+POST /api/auth/login              200   CSRF가 POST를 막지 않는다                     OK
+GET  /api/projects (헤더 없음)     401   {"success":false,"error":{"code":"UNAUTHORIZED"}}
+                                        charset 살아있어 한글 안 깨짐
+                                        requestId 필드 없음 (4xx 규칙 유지)          OK
+  응답 헤더 X-Request-Id           있음  RequestIdFilter가 Security보다 앞            OK
+  응답 헤더 Set-Cookie             없음  STATELESS 동작                              OK
+OPTIONS /api/projects             200   Allow-Origin / Allow-Methods
+                                        Expose-Headers: X-Request-Id                OK
+GET  /swagger-ui.html             302   → /swagger-ui/index.html (매처 추가 후)      OK
+GET  /swagger-ui/index.html       200                                               OK
+GET  /api-docs                    200   /api-docs/** 가 하위 0개도 매칭              OK
+```
+
+**여기서 Phase 1에서 미뤄둔 항목이 닫혔다** — `RequestIdFilter`의 `@Order`(`HIGHEST_PRECEDENCE + 10`)가 Security 기본값(-100)보다 앞이라는 전제. 계산이 아니라 실제 401 응답 헤더로 확인했다. Security 필터가 거절한 응답에도 요청 ID가 붙으므로 **인증 실패를 서버 로그와 대조할 수 있다.** 프리플라이트 응답의 `Access-Control-Expose-Headers: X-Request-Id`까지 나왔으니 브라우저에서도 읽힌다.
+
+모든 응답에 `Vary: Origin`이 붙은 것이 CORS가 MVC가 아니라 Security 체인에서 돌고 있다는 증거다.
+
+#### 구현 중 정리한 것
+
+- `AuthenticationEntryPoint`는 **Spring Security가 제공하는 인터페이스**다. 처음에 같은 이름의 인터페이스를 직접 선언했고, `javax.naming.AuthenticationException`(JNDI의 것)이 자동 import로 딸려왔다. 이름이 흔한 타입은 import 줄의 패키지를 확인해야 한다
+- 구현체는 `security/`에 두고 이름을 `JwtAuthenticationEntryPoint`로 구체화했다. `SecurityConfig`는 인터페이스 타입으로 주입받으므로 패키지를 옮겨도 영향이 없었다
+- `commence()`는 `ResponseEntity`를 반환할 수 없다. 서블릿 필터 층이라 `HttpServletResponse`에 직접 쓴다. **상태·Content-Type을 본문보다 먼저** 세팅해야 한다 — 본문을 쓰기 시작하면 응답이 커밋되고 이후 헤더 변경이 조용히 무시된다
+- `response.sendError()`를 쓰지 않았다. 서블릿 컨테이너가 `/error`로 포워딩해 봉투가 덮인다 (설계 문서의 "`/error` 주의" 항목)
+
 ### 확정 — Refresh Token 설계 (구현 전, 2026-08-21)
 
 **구현은 Authorization 이후다.** 위 "남은 작업" 참조. 여기서는 결정만 고정한다. Access Token 때 설계를 먼저 확정해두니 구현 중에 흔들리지 않았고, 같은 방식을 따른다.
@@ -850,7 +919,8 @@ springdoc-openapi-starter-webmvc-ui:2.8.13
 
 - `GlobalExceptionHandler`에 Unauthorized(401) / Forbidden(403) 추가
     - Spring Security의 인증/인가 실패는 필터 단계에서 발생해 `@RestControllerAdvice`를 타지 않는다. `AuthenticationEntryPoint` / `AccessDeniedHandler`로 `{success, data, error}` 봉투를 맞추는 설계가 필요하다
-- `RequestIdFilter`의 `@Order`가 Spring Security 기본값(-100)보다 앞이라는 전제를 실제 401 응답으로 검증한다 (Phase 1에서 미리 대비해 둔 항목)
+    - **401은 완료 (2026-08-26)** — `JwtAuthenticationEntryPoint`. 403(`AccessDeniedHandler`)은 결정대로 Authorization 단계에서 다룬다
+- ~~`RequestIdFilter`의 `@Order`가 Spring Security 기본값(-100)보다 앞이라는 전제를 실제 401 응답으로 검증한다~~ — **완료 (2026-08-26).** 401 응답 헤더에 `X-Request-Id`가 붙는 것을 확인했다 (아래 "완료 — Spring Security 설정" 참조)
 - ~~`AccessLogFilter`가 로그인 요청의 body / query string을 남기지 않는다는 전제를 실제 로그로 검증한다~~ — **완료 (2026-08-21).** 로그인 응답의 Access Token까지 포함해 확인했다. 필터에 body를 읽는 경로 자체가 없다 (위 "완료 — 로그인 2단계" 참조)
 
 ## Phase 1 완료 기록 (Backend 기반)

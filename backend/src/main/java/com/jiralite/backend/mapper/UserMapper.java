@@ -17,5 +17,7 @@ public interface UserMapper {
 
     User findByLoginId(String loginId);
 
+    User findById(Long id);
+
 
 }

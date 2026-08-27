@@ -51,7 +51,7 @@ users 테이블 (V2 Migration)              ✅ 완료
   ↓
 Spring Security 설정                     ✅ 완료 (실제 요청 6항목 검증 완료)
   ↓
-JWT 검증 필터                            ← 다음
+JWT 검증 필터                            ← 진행 중 (1·2단계 완료, 3단계부터 남음)
   ↓
 Authentication (인증)
   ↓
@@ -690,6 +690,7 @@ CSRF 보호 활성화          POST /api/auth/login 이 403이 된다
 
 - **A안(도입 안 함)의 근거** — `UserDetailsService`는 "자격 증명으로 사용자를 찾아 비밀번호를 대조한다"를 위한 추상화인데, JWT 검증 시점에는 비밀번호가 관여하지 않는다. 필요한 것은 "이 id의 사용자가 아직 유효한가"뿐이라 **용도가 맞지 않는 추상화를 끼워 넣는 꼴**이 된다. `ProjectService`를 interface+impl로 나누지 않은 것과 같은 판단이다
     - 이미 `UserService.login()`이 조회와 BCrypt 대조를 직접 한다. 도입하면 인증 경로가 둘로 보인다
+    - **⚠ 이 결정은 코드에 쓰지 않으면 지켜지지 않는다.** 스타터의 자동 설정이 기본 `UserDetailsService`를 만들고 있었다. 아래 "1·2단계"의 해결 항목 참조
 - **로드맵과의 관계.** 로드맵 §4-A Phase 2는 "Spring Security를 사용해 인증과 인가의 흐름을 이해한다"고 요구한다. 이 결정을 택해도 `SecurityFilterChain`, 필터 체인 순서, `SecurityContextHolder`, `AuthenticationEntryPoint`, `@PreAuthorize`는 모두 Security의 것을 쓰고 **안 쓰는 것은 `UserDetailsService` 하나뿐**이므로 로드맵의 요구를 충족한다고 본다
     - 검토했으나 택하지 않은 것: **표준 경로(B안)를 한 번 겪어보는 것 자체를 학습 목적으로 삼는 방향.** 방어 가능한 선택이었으나, 용도가 맞지 않는 추상화를 학습을 위해 끼워 넣는 것보다 위의 판단을 우선했다
 - **2번 A안의 근거** — B안(필터가 즉시 401)은 `permitAll` 경로까지 막는다. 프론트가 인터셉터로 모든 요청에 토큰을 붙이면, **만료된 토큰을 든 채로 다시 로그인하려는 순간 로그인이 401로 막혀 갱신도 재로그인도 못 하는 상태**가 된다. A안은 "필터는 판단하지 않는다 — 누구를 막을지는 인가 설정이 결정한다"로 관심사가 나뉜다
@@ -730,6 +731,7 @@ authenticated  나머지 전부
   Boot가 서블릿 컨테이너에 자동 등록하고 Security 체인에도 등록되기 때문
   기존 RequestIdFilter / AccessLogFilter는 체인 밖이라 @Component가 맞다
   JwtAuthenticationFilter는 등록 방식을 의식해서 정해야 한다
+  → SecurityConfig에서 new 로 생성하기로 확정. 아래 "1·2단계" 참조
 
 SessionCreationPolicy.STATELESS 미지정 시 세션이 생긴다
   JWT를 쓰면서 JSESSIONID로도 인증되는 상태가 된다
@@ -741,6 +743,10 @@ SessionCreationPolicy.STATELESS 미지정 시 세션이 생긴다
 탈퇴/삭제된 사용자의 토큰
   서명은 유효하나 DB에 행이 없다 → 401
   role을 토큰에 넣지 않고 매 요청 조회하기로 한 이유가 이 경우다. 실제로 확인할 가치가 있다
+
+"없어야 할 것이 없다"는 확인은 기동 성공과 함께 봐야 한다
+  기동에 실패한 앱의 로그에서는 무엇을 세도 0건이다
+  부재를 확인할 때는 존재해야 할 것(Started BackendApplication 등)을 대조군으로 둔다
 ```
 
 ### 완료 — Spring Security 설정 (필터 없이 체인만, 2026-08-26)
@@ -809,6 +815,132 @@ GET  /api-docs                    200   /api-docs/** 가 하위 0개도 매칭  
 - 구현체는 `security/`에 두고 이름을 `JwtAuthenticationEntryPoint`로 구체화했다. `SecurityConfig`는 인터페이스 타입으로 주입받으므로 패키지를 옮겨도 영향이 없었다
 - `commence()`는 `ResponseEntity`를 반환할 수 없다. 서블릿 필터 층이라 `HttpServletResponse`에 직접 쓴다. **상태·Content-Type을 본문보다 먼저** 세팅해야 한다 — 본문을 쓰기 시작하면 응답이 커밋되고 이후 헤더 변경이 조용히 무시된다
 - `response.sendError()`를 쓰지 않았다. 서블릿 컨테이너가 `/error`로 포워딩해 봉투가 덮인다 (설계 문서의 "`/error` 주의" 항목)
+
+### 진행 중 — JWT 검증 필터 1·2단계 (등록 / 헤더 추출, 2026-08-27)
+
+필터를 한 번에 완성하지 않고 단계로 쪼갰다. 지금까지와 같은 이유다 — 401이 났을 때 원인이 **등록 방식 / 헤더 추출 / 토큰 파싱**으로 갈라지지 않게 한다.
+
+```text
+1단계  아무것도 안 하는 필터를 체인에 등록만 한다        ✅ 완료
+2단계  Authorization 헤더에서 토큰 문자열만 꺼낸다       ✅ 완료
+3단계  파싱 + 예외 삼키기                                ← 다음
+4단계  DB 조회 + SecurityContext 채우기
+5단계  회귀 확인 + 문서 갱신
+```
+
+#### 등록 방식 — `SecurityConfig`에서 `new` (확정)
+
+`@Component` / `@Bean` 어느 쪽도 붙이지 않는다. 붙이면 Boot가 서블릿 필터로도 등록해 **체인 밖에서 한 번 더 돈다.** `FilterRegistrationBean`으로 자동 등록을 끄는 길도 있으나 "등록했다가 취소하는" 구조가 된다. 이 필터는 Security 체인 안에서만 의미가 있으므로 애초에 빈으로 두지 않는다.
+
+대가는 **의존성을 손으로 넘겨야 한다는 것**이다. `SecurityConfig`가 생성자로 `JwtTokenProvider`를 받아 `new JwtAuthenticationFilter(...)`에 전달한다. 주입 지점이 눈에 보이는 한 곳에 모이는 것은 오히려 이득이다.
+
+앵커는 `UsernamePasswordAuthenticationFilter`. `formLogin`을 껐으니 그 필터는 체인에 없지만 `addFilterBefore`의 기준은 **타입의 체인상 위치**이지 실제 존재 여부가 아니다. 중요한 것은 `AuthorizationFilter`(인가 판정)와 `ExceptionTranslationFilter`(401 발생)보다 앞이라는 점이다.
+
+```text
+DisableEncodeUrlFilter, WebAsyncManagerIntegrationFilter, SecurityContextHolderFilter,
+HeaderWriterFilter, CorsFilter, LogoutFilter, JwtAuthenticationFilter,
+RequestCacheAwareFilter, SecurityContextHolderAwareRequestFilter,
+AnonymousAuthenticationFilter, SessionManagementFilter,
+ExceptionTranslationFilter, AuthorizationFilter
+```
+
+`CorsFilter` 뒤라 프리플라이트도 안전하다. 계산이 아니라 기동 로그(`Will secure any request with filters:`)로 확인했다.
+
+#### 헤더 추출 — `Bearer` 대소문자를 구분한다 (확정)
+
+`startsWith("Bearer ")`로 엄격하게 판별한다. RFC 6750상 인증 스킴 이름은 대소문자를 구분하지 않으므로 **규격보다 좁게 받는 선택**이다. 프론트를 직접 만드는 상황이라 방어 가능하다고 판단했다. 외부 클라이언트가 붙는 시점에 재판단할 자리다.
+
+```text
+접두사 상수 BEARER_PREFIX 를 두고 substring(BEARER_PREFIX.length())
+  → 숫자 7을 직접 쓰면 접두사 문자열과 자르는 길이가 따로 관리되어 어긋난다
+header == null 을 || 왼쪽에
+  → short-circuit 이라 헤더 없는 요청에서 startsWith 가 호출되지 않는다
+```
+
+#### 해결 — 결정 1번이 자동 설정에 의해 무력화되어 있었다
+
+**결정은 "`UserDetailsService`를 도입하지 않는다"였는데, 기동 로그를 보니 하나가 만들어져 있었다.**
+
+```text
+INFO  UserDetailsServiceAutoConfiguration - Using generated security password: 02473160-...
+INFO  InitializeUserDetailsManagerConfigurer - Global AuthenticationManager configured with
+                                               UserDetailsService bean with name inMemoryUserDetailsManager
+```
+
+`spring-boot-starter-security`는 `UserDetailsService` / `AuthenticationProvider` 빈이 **하나도 없을 때** 기본 인메모리 사용자(`user` + 랜덤 비밀번호)를 만든다. `SecurityFilterChain` 빈을 정의해도 이 자동 설정은 꺼지지 않는다.
+
+당장 뚫리지는 않는다 — `formLogin` / `httpBasic`을 껐으므로 그 계정으로 들어올 경로가 없다. 문제는 성격이다.
+
+```text
+결정과 실제가 다르다        문서에는 "도입하지 않았다"고 적혀 있는데 컨텍스트에는 존재한다
+나중에 조용히 열린다        누군가 httpBasic 을 켜는 순간 의도하지 않은 계정이 이미 살아 있다
+기동마다 비밀번호가 로그로   랜덤이지만 남는 것은 남는 것이다
+```
+
+**HS256이 HS384로 조용히 바뀌어 있던 것과 같은 종류다.** 컴파일도 통과하고 요청도 정상인데 결정과 다르게 동작하며, 기동 로그를 직접 읽기 전에는 어디에도 드러나지 않았다.
+
+> 결정은 문서에 적는 것으로 지켜지지 않는다. **코드에 쓰지 않은 결정은 프레임워크의 기본값이 대신 정한다.**
+
+대응 — 자동 설정을 명시적으로 제외했다.
+
+```java
+@SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)
+```
+
+이제 결정 1번이 코드에 드러난다. **로그인이 깨지지 않는다는 점이 결정 1번이 옳았다는 증거이기도 하다** — `UserService.login()`이 조회와 BCrypt 대조를 직접 하고 `AuthenticationManager`를 쓰지 않기 때문이다. 표준 경로(B안)를 택했다면 이 자동 설정을 뺄 수 없었다.
+
+#### 검증 기록 — 1·2단계 (실제 요청, 2026-08-27)
+
+로그 파일이 없어(콘솔 전용) `--logging.file.name`으로 파일 로그를 켜고 **8093 포트에 별도 인스턴스**를 띄워 확인했다. 개발 중인 8092 인스턴스는 건드리지 않았다.
+
+```text
+[1단계 — 등록]
+요청 1건당 "JWT filter:" 로그 1줄        이중 등록 없음                        ✅
+기동 로그의 필터 목록                     JwtAuthenticationFilter < AuthorizationFilter  ✅
+
+[2단계 — 헤더 추출]  네 요청 모두 401 이 정상. 보는 것은 상태 코드가 아니라 로그다
+헤더 없음                → (token: false)                                      ✅
+"Bearer <토큰>"          → (token: true)                                       ✅
+접두사 없이 토큰만        → (token: false)                                      ✅
+"bearer <토큰>" 소문자    → (token: false)   대소문자 구분 동작                  ✅
+
+[자동 설정 제외 후]
+generated security password / inMemoryUserDetailsManager  → 0건                ✅
+Started BackendApplication                                → 정상 (대조군)       ✅
+POST /api/auth/login                                      → 200, 토큰 127자     ✅
+GET  /api/projects (헤더 없음)                             → 401                 ✅
+GET  /swagger-ui.html                                     → 302                 ✅
+```
+
+로그에 다음 단계가 할 일이 그대로 보인다.
+
+```text
+[s2-bearer] AnonymousAuthenticationFilter - Set SecurityContextHolder to anonymous SecurityContext
+```
+
+**토큰이 있는데도 익명으로 채워졌다.** 아직 컨텍스트를 채우지 않으니 당연하며, 3·4단계가 뒤집어야 할 줄이 이것이다.
+
+#### 확인 과정에서 밟은 것 — 부재 확인에는 대조군이 필요하다
+
+자동 설정 제외를 확인하려고 재기동했는데 **포트 충돌로 앱이 아예 뜨지 못했고, 세고 있던 "0건"은 그대로 0이었다.** 앱이 안 떴으니 당연히 0이다.
+
+`Started BackendApplication`을 함께 확인해서 걸렀다. "200이 의도한 동작의 증거가 아니다"와 같은 종류이며, **부재를 증명할 때는 존재해야 할 것을 대조군으로 둬야 한다.**
+
+#### 토큰 값을 확인하는 법 (로그를 쓰지 않고)
+
+"토큰을 로그에 남기지 않는다"와 "제대로 잘렸는지 확인한다"가 충돌하는 자리다. 정리해둔다.
+
+```text
+1순위  디버거 브레이크포인트     화면에만 보이고 어디에도 남지 않는다
+2순위  값이 아니라 성질을 찍는다  length() / startsWith("ey") / 점(.)의 개수
+        → 셋이면 "제대로 잘렸는가"는 판정되고, 셋 다 토큰을 복원할 수 없다
+3순위  3단계의 파싱 결과가 대신 증명한다
+        접두사가 안 잘림 → MalformedJwtException
+        한 글자 잘림     → SignatureException
+        정상             → Claims 반환
+```
+
+PowerShell로 확인할 때도 같은 기준을 적용한다. `$T`를 그대로 출력하지 않고 `$T.Length`만 본다.
 
 ### 확정 — Refresh Token 설계 (구현 전, 2026-08-21)
 

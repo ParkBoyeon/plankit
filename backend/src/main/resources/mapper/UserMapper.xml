@@ -27,4 +27,10 @@
         WHERE LOGIN_ID = #{loginId}
     </select>
 
+    <select id="findById" resultType="User">
+        SELECT ID, ROLE
+        FROM USERS
+        WHERE ID = #{id}
+    </select>
+
 </mapper>

@@ -28,17 +28,16 @@ public class JwtAuthenticationEntryPoint implements AuthenticationEntryPoint {
             AuthenticationException authException
     ) throws IOException {
 
-        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-        response.setContentType("application/json;charset=UTF-8");
-
-
         ApiResponse<Void> body = ApiResponse.error(
                 ErrorResponse.of("UNAUTHORIZED", "인증이 필요합니다.")
         );
 
-        objectMapper.writeValue(response.getWriter(), body);
+        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        response.setContentType("application/json;charset=UTF-8");
 
         log.warn("Unauthorized: {} {}", request.getMethod(), request.getRequestURI());
+
+        objectMapper.writeValue(response.getWriter(), body);
 
     }
 

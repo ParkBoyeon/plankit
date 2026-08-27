@@ -1,6 +1,7 @@
 package com.jiralite.backend.security;
 
 import com.jiralite.backend.config.JwtProperties;
+import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.springframework.stereotype.Component;
@@ -32,6 +33,16 @@ public class JwtTokenProvider {
                 .expiration(Date.from(now.plus(jwtProperties.accessTokenExpiration())))
                 .signWith(secretKey, Jwts.SIG.HS256)
                 .compact();
+    }
+
+
+    public Claims parseClaimsToken(String token) {
+
+        return Jwts.parser()
+                .verifyWith(secretKey)
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();
     }
 
 }

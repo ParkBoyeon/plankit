@@ -53,7 +53,7 @@ Spring Security 설정                     ✅ 완료 (실제 요청 6항목 검
   ↓
 JWT 검증 필터                            ✅ 완료 (실제 요청 9항목 검증 완료)
   ↓
-Authentication (인증)
+Authentication (인증)                    ✅ 완료 (JWT 검증 필터 4단계에 포함)
   ↓
 Authorization (Role: USER / ADMIN)
   ↓
@@ -62,7 +62,7 @@ Refresh Token (HttpOnly Cookie) + 로그아웃
 [Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
 
-**⚠ 확인 필요 — 목록의 `Authentication (인증)`이 JWT 검증 필터 4단계와 겹친다.** 4단계에서 `SecurityContext`를 채우고 컨트롤러가 `@AuthenticationPrincipal`로 사용자를 받는 것까지 끝났으므로, 별도 항목으로 남은 작업이 무엇인지 불분명하다. 로드맵 §4-A Phase 2의 구현 순서(`Access Token → Spring Security → JWT 검증 → Authentication → Authorization`)에서도 두 항목의 경계가 명시되어 있지 않다. **임의로 완료 처리하지 않고 사용자 확인을 기다린다** (`CLAUDE.md` §5).
+**`Authentication (인증)`은 JWT 검증 필터 4단계에 포함되어 완료했다** (2026-08-31, 사용자 확인). 4단계에서 `SecurityContext`를 채우고 컨트롤러가 `@AuthenticationPrincipal`로 사용자를 받는 것까지 끝나, 별도 항목으로 남은 작업이 없다. 로드맵 §4-A Phase 2의 구현 순서에서 두 항목의 경계가 명시되지 않았던 부분을 여기서 정리한다 — **다음 작업은 Authorization이다.**
 
 **2026-08-21에 Refresh Token의 위치를 뒤로 옮겼다** (사용자 결정). 이전에는 Access Token 바로 다음이었다.
 

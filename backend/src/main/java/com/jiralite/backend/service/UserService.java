@@ -9,6 +9,7 @@ import com.jiralite.backend.dto.SignupResponse;
 import com.jiralite.backend.exception.InvalidCredentialsException;
 import com.jiralite.backend.exception.LoginIdAlreadyExistsException;
 import com.jiralite.backend.mapper.UserMapper;
+import com.jiralite.backend.security.AuthUser;
 import com.jiralite.backend.security.JwtTokenProvider;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -54,6 +55,21 @@ public class UserService {
         }
 
         return user;
+    }
+
+    public AuthUser findAuthUser(Long id) {
+
+        User user = userMapper.findById(id);
+
+        if (user == null) {
+            return null;
+        }
+
+        return new AuthUser(
+                user.getId(),
+                user.getRole()
+        );
+
     }
 
 

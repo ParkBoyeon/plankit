@@ -1,5 +1,6 @@
 package com.jiralite.backend.security;
 
+import com.jiralite.backend.service.UserService;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
@@ -8,17 +9,23 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.List;
 
 @Slf4j
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtTokenProvider jwtTokenProvider;
     private static final String BEARER_PREFIX = "Bearer ";
+    private final UserService userService;
 
-    public JwtAuthenticationFilter(JwtTokenProvider jwtTokenProvider) {
+    public JwtAuthenticationFilter(JwtTokenProvider jwtTokenProvider, UserService userService) {
         this.jwtTokenProvider = jwtTokenProvider;
+        this.userService = userService;
     }
 
     private String resolveToken(HttpServletRequest request) {
@@ -46,7 +53,19 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             try {
                 Claims claims = jwtTokenProvider.parseClaimsToken(token);
                 log.debug("JWT parsed: sub={}", claims.getSubject());
-            } catch (JwtException e) {
+
+                AuthUser authUser = userService.findAuthUser(Long.valueOf(claims.getSubject()));
+                if (authUser == null) {
+                    log.debug("JWT user not found: sub={}", claims.getSubject());
+                } else {
+                    log.debug("JWT authUser: userRole={}", authUser.role());
+                    var authorities = List.of(new SimpleGrantedAuthority("ROLE_" + authUser.role().name()));
+                    var authentication = new UsernamePasswordAuthenticationToken(authUser, null, authorities);
+                    SecurityContextHolder.getContext().setAuthentication(authentication);
+
+                }
+
+            } catch (JwtException | IllegalArgumentException e) {
                 log.debug("JWT invalid: {}", e.getClass().getSimpleName());
             }
         }

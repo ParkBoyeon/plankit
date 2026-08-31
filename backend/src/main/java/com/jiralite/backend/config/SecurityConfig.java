@@ -2,6 +2,7 @@ package com.jiralite.backend.config;
 
 import com.jiralite.backend.security.JwtAuthenticationFilter;
 import com.jiralite.backend.security.JwtTokenProvider;
+import com.jiralite.backend.service.UserService;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -24,10 +25,12 @@ import java.util.List;
 public class SecurityConfig {
     private final AuthenticationEntryPoint authenticationEntryPoint;
     private final JwtTokenProvider jwtTokenProvider;
+    private final UserService userService;
 
-    public SecurityConfig(AuthenticationEntryPoint authenticationEntryPoint, JwtTokenProvider jwtTokenProvider) {
+    public SecurityConfig(AuthenticationEntryPoint authenticationEntryPoint, JwtTokenProvider jwtTokenProvider, UserService userService) {
         this.authenticationEntryPoint = authenticationEntryPoint;
         this.jwtTokenProvider = jwtTokenProvider;
+        this.userService = userService;
     }
 
 
@@ -43,7 +46,7 @@ public class SecurityConfig {
                 .httpBasic(httpBasic -> httpBasic.disable())
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider), UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider, userService), UsernamePasswordAuthenticationFilter.class)
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/auth/signup").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()

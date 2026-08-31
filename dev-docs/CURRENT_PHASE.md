@@ -51,7 +51,7 @@ users 테이블 (V2 Migration)              ✅ 완료
   ↓
 Spring Security 설정                     ✅ 완료 (실제 요청 6항목 검증 완료)
   ↓
-JWT 검증 필터                            ← 진행 중 (1·2단계 완료, 3단계부터 남음)
+JWT 검증 필터                            ← 진행 중 (1~3단계 완료, 4단계부터 남음)
   ↓
 Authentication (인증)
   ↓
@@ -816,15 +816,15 @@ GET  /api-docs                    200   /api-docs/** 가 하위 0개도 매칭  
 - `commence()`는 `ResponseEntity`를 반환할 수 없다. 서블릿 필터 층이라 `HttpServletResponse`에 직접 쓴다. **상태·Content-Type을 본문보다 먼저** 세팅해야 한다 — 본문을 쓰기 시작하면 응답이 커밋되고 이후 헤더 변경이 조용히 무시된다
 - `response.sendError()`를 쓰지 않았다. 서블릿 컨테이너가 `/error`로 포워딩해 봉투가 덮인다 (설계 문서의 "`/error` 주의" 항목)
 
-### 진행 중 — JWT 검증 필터 1·2단계 (등록 / 헤더 추출, 2026-08-27)
+### 완료 — JWT 검증 필터 1·2단계 (등록 / 헤더 추출, 2026-08-27)
 
 필터를 한 번에 완성하지 않고 단계로 쪼갰다. 지금까지와 같은 이유다 — 401이 났을 때 원인이 **등록 방식 / 헤더 추출 / 토큰 파싱**으로 갈라지지 않게 한다.
 
 ```text
 1단계  아무것도 안 하는 필터를 체인에 등록만 한다        ✅ 완료
 2단계  Authorization 헤더에서 토큰 문자열만 꺼낸다       ✅ 완료
-3단계  파싱 + 예외 삼키기                                ← 다음
-4단계  DB 조회 + SecurityContext 채우기
+3단계  파싱 + 예외 삼키기                          ✅ 완료
+4단계  DB 조회 + SecurityContext 채우기            ← 다음
 5단계  회귀 확인 + 문서 갱신
 ```
 
@@ -941,6 +941,141 @@ GET  /swagger-ui.html                                     → 302               
 ```
 
 PowerShell로 확인할 때도 같은 기준을 적용한다. `$T`를 그대로 출력하지 않고 `$T.Length`만 본다.
+
+### 완료 — JWT 검증 필터 3단계 (파싱 + 예외 삼키기, 2026-08-31)
+
+토큰 문자열을 실제로 파싱하고, 실패하면 **예외를 삼킨다.** `SecurityContext`는 아직 채우지 않는다 — 그것은 4단계다.
+
+3단계 안에서도 다시 쪼갰다. 3-2를 따로 둔 것이 이번 단계의 수확 대부분을 만들었다.
+
+```text
+3-1  파싱 호출만 끼워넣는다 (예외 처리 없이)     sub 가 찍히는지
+3-2  깨진 토큰을 보내 예외가 안 잡힐 때를 직접 본다
+3-3  JwtException 을 잡아서 삼킨다
+3-4  회귀 확인
+```
+
+#### 코드
+
+```java
+if (token != null) {
+    try {
+        Claims claims = jwtTokenProvider.parseClaimsToken(token);
+        log.debug("JWT parsed: sub={}", claims.getSubject());
+    } catch (JwtException e) {
+        log.debug("JWT invalid: {}", e.getClass().getSimpleName());
+    }
+}
+
+filterChain.doFilter(request, response);
+```
+
+세 상태가 코드에 그대로 드러난다.
+
+```text
+토큰 없음      if 밖으로 통과        정상 흐름. 판정은 AuthorizationFilter 몫
+토큰 유효      JWT parsed: sub=      4단계가 여기에 컨텍스트 채우기를 끼워넣는다
+토큰 무효      JWT invalid: 예외명    컨텍스트 비운 채 통과 → EntryPoint 401
+```
+
+내린 결정과 근거:
+
+- **catch 안에서 `response`를 건드리지 않는다.** 직접 `setStatus(401)`을 쓰면 401 봉투를 만드는 곳이 `JwtAuthenticationEntryPoint`와 필터 두 벌이 된다. 컨텍스트를 비운 채 통과시키면 이미 검증된 EntryPoint 경로가 그대로 재사용된다 — **401을 만드는 주체를 하나로 유지한다**
+- **`filterChain.doFilter`를 `try` 안에 넣지 않는다.** 넣으면 컨트롤러/서비스에서 올라온 `JwtException`까지 필터가 삼킨다. 지금은 그런 경로가 없지만 Refresh Token 단계에서 서비스가 refresh 토큰을 파싱하기 시작하면 생긴다. `try` 범위는 파싱 두 줄까지다
+- **만료를 따로 잡지 않는다.** `ExpiredJwtException` / `MalformedJwtException` / `SignatureException`을 `JwtException` 하나로 받는다. 만료를 구분해야 하는 것은 프론트가 "만료 → 갱신 재시도"와 "위조 → 로그아웃"을 나눠야 하는 Refresh Token 단계이고, 그때 `error.code`를 나눈다. 지금 나누면 쓰는 곳 없는 분기가 된다
+- **로그는 `e.getClass().getSimpleName()`까지.** `getMessage()`는 jjwt가 토큰 일부를 담는 경우가 있고, 스택트레이스는 남기지 않는다. 잘못된 토큰은 예외 상황이 아니라 **정상적인 거절 경로**다. `warn`이 아니라 `debug`인 이유도 같다
+
+#### 3-2에서 발견 — 401 봉투가 나와도 의도의 증거가 아니다
+
+예외를 안 잡은 상태로 깨진 토큰을 보냈다. **예상은 500 + 봉투 아님이었는데, 클라이언트는 401 + 정상 봉투를 받았다.** 그런데 서버 안에서는 스택트레이스가 나 있었다.
+
+```text
+JwtAuthenticationFilter 에서 SignatureException
+  ↓ Security 체인을 거슬러 올라감 (EntryPoint 안 탐)
+  ↓ AccessLogFilter 의 finally 통과    ← status 를 200 으로 읽음
+  ↓ RequestIdFilter 의 finally 통과    ← MDC 제거됨
+  ↓ Tomcat 이 잡아서 ERROR 로그 + ERROR dispatch → GET /error
+  ↓ /error 는 permitAll 이 아니다 → anyRequest().authenticated()
+  ↓ 익명이므로 거절 → JwtAuthenticationEntryPoint → 401 봉투
+```
+
+**401 봉투는 "잘 처리돼서"가 아니라 `/error` 재요청이 우연히 인증에 걸려서 나온 것이다.** `/error`를 `permitAll`로 열어뒀다면 Whitelabel 500 페이지가 그대로 나갔을 것이다.
+
+> `UserDetailsService` 자동 생성, HS384로 조용히 바뀐 알고리즘에 이어 **세 번째 사례**다. 이번엔 200이 아니라 **401 봉투마저** 의도의 증거가 아니었다. 응답만 보고 판정하면 안 되고, 봐야 할 것은 서버 로그다.
+
+3-2를 별도 단계로 두지 않고 바로 `try-catch`를 썼다면 이 경로는 발견되지 않았다. **고치기 전에 고장난 모습을 직접 본다**는 것이 여기서 실제로 값을 했다.
+
+#### 3-3이 동시에 고친 것 (같은 요청, 같은 401 응답)
+
+| 항목 | 3-2 | 3-3 |
+|---|---|---|
+| `JWT invalid: SignatureException` | 없음 | 한 줄 |
+| ERROR 스택트레이스 | 있음 | 없음 |
+| `Securing GET /error` | 있음 | 없음 — 요청이 한 번만 처리된다 |
+| `AccessLogFilter <--` | `200` (거짓) | `401` (실제와 일치) |
+| `requestId` MDC | 뒷부분 `[system]` | 전 구간 유지 |
+
+응답은 양쪽 다 401 봉투로 동일하다. **서버 안에서 벌어지는 일만 달라졌고, 그것이 이 단계의 산출물이다.**
+
+`AccessLogFilter`의 상태값 오류와 MDC 유실은 "필터에서 예외가 나가면" 재현되는 구조적 문제이므로 아래 "확인이 필요한 것"에 남긴다.
+
+#### 밟은 것 — `if (token != null)` 가드를 지웠다가 복구했다
+
+3-3에서 `try-catch`를 넣으며 3-1의 `if (token != null)`을 **대체해 버렸다.** 결과는 헤더 없는 모든 요청이 `parseClaimsToken(null)`을 타는 것이다.
+
+```text
+jjwt 는 null/빈 문자열에 IllegalArgumentException 을 던진다
+IllegalArgumentException 은 JwtException 계층 밖이다 → catch 가 못 잡는다
+→ 3-2에서 본 그 화면이 그대로 재현된다 (스택트레이스 + /error 재처리 + 액세스 로그 200)
+```
+
+게다가 이건 드문 경로가 아니라 **가장 흔한 요청**이다. 로그인·회원가입·비로그인 사용자의 모든 요청이 여기로 들어온다.
+
+가드를 복구했다. `catch (JwtException | IllegalArgumentException e)`로 넓히는 길도 있었지만 택하지 않았다.
+
+> **토큰이 없는 것은 오류가 아니다.** `permitAll` 엔드포인트에서는 완전히 정상이고, 나머지에서는 `AuthorizationFilter`가 판정할 몫이다. 예외 처리로 표현하면 정상 흐름을 예외로 다루게 되고, 로그에 매 요청 `JWT invalid`가 쌓여 진짜 위조 토큰이 묻힌다.
+
+다만 A안으로 가도 `IllegalArgumentException`이 완전히 배제되는 것은 아니다. `resolveToken`의 `isBlank()` 가드가 막아주고 있을 뿐이고, **그 보장이 두 메서드에 걸쳐 있다.** 나중에 `resolveToken`을 손대는 사람이 깨뜨릴 수 있는 종류의 전제다.
+
+이 실수를 잡아낸 것은 3-4 회귀 표의 **"헤더 없음"** 줄이다. 원래 그걸 잡으라고 있던 줄이 실제로 잡았다.
+
+#### 검증 기록 — 3단계 (실제 요청, 2026-08-31)
+
+```text
+정상 토큰                JWT parsed: sub=19                     401  ✅
+서명 깨짐(끝 1글자 삭제)  JWT invalid: SignatureException        401  ✅
+접두사 안 자름            JWT invalid: MalformedJwtException     401  ✅
+만료                     JWT invalid: ExpiredJwtException       401  ✅
+헤더 없음                 (token: false), 파싱 로그 0건          401  ✅
+소문자 bearer             (token: false), 파싱 로그 0건          401  ✅
+POST /api/auth/login      (token: false)                        200  ✅ 회귀 없음
+
+공통  스택트레이스 0건 / Securing GET /error 0건 / AccessLogFilter 상태값이 실제 응답과 일치
+```
+
+만료 케이스는 `application.yaml`을 고치고 두 번 재기동하는 대신 **커맨드라인 오버라이드로 8093에 별도 인스턴스**를 띄워 확인했다. TTL은 발급에만 관여하고 검증 경로는 동일하다.
+
+```text
+--server.port=8093
+--jwt.access-token-expiration=1s
+--spring.devtools.livereload.enabled=false   8092 가 35729 를 쥐고 있어 충돌 방지
+--logging.file.name=<임시 경로>
+```
+
+개발 중인 8092 인스턴스와 저장소 파일을 건드리지 않는다. **설정을 고쳤다 되돌리는 것보다, 고치지 않고 덮어쓰는 쪽이 되돌릴 것을 남기지 않는다.**
+
+#### 확인 과정에서 밟은 것 — 검증 변수가 비어 있었다
+
+3-4 회귀 표 1번이 `(token: false)`로 나왔다. 코드 문제가 아니라 **PowerShell 변수 `$T`가 비어 있었다** (앱을 재기동하며 로그인을 다시 하지 않았다). 로그 두 줄의 조합이 그것을 특정했다.
+
+```text
+"Bearer $T"         → (token: false)              $T = "" → substring 결과 "" → isBlank → null
+"Bearer Bearer $T"  → MalformedJwtException       substring 결과 "Bearer " → 파싱 시도 → 실패
+```
+
+덤으로 `resolveToken`의 `isBlank()` 가드가 실제로 도는 것이 증명됐다. 그게 없었으면 빈 문자열이 파싱으로 넘어가 `IllegalArgumentException`이 났을 것이다.
+
+**요청을 보내기 전에 `$T.Length`를 먼저 본다.** 값을 출력하지 않으면서 "담겨 있는가"를 판정하는 유일한 방법이고, 없으면 코드에 없는 문제를 코드에서 찾게 된다.
 
 ### 확정 — Refresh Token 설계 (구현 전, 2026-08-21)
 
@@ -1146,6 +1281,12 @@ Phase 1의 예외 처리 대상 중 Unauthorized / Forbidden은 Phase 2에서, C
 - **프로젝트 삭제가 500을 낼 수 있다.** `tasks.project_id`에 `ON DELETE`가 지정돼 있지 않아, 소속 Task가 있는 프로젝트를 삭제하면 FK 제약 위반이 난다. `DataIntegrityViolationException` 핸들러가 없어 catch-all로 떨어져 500이 된다. 사용자 입력이 만든 예상 가능한 실패가 서버 오류로 나가는 셈이다. 아래 "해소된 항목"의 TOCTOU와 같은 계열이며, Conflict 매핑을 설계할 때 함께 다룬다.
 
 - `@AssertTrue` 교차 검증의 오류 `field`가 메서드명에서 유래한 `endDateAfterStartDate`로 나간다. 실제 입력 필드명(`endDate`)과 달라 화면에서 입력창을 특정할 수 없다. UX 단계(Part B / Phase F5)에서 프론트 매핑을 두거나 클래스 레벨 커스텀 제약으로 `field`를 직접 지정해야 한다.
+
+- **`AccessLogFilter`가 필터에서 예외가 나가면 실제와 다른 상태 코드를 남긴다.** `finally`에서 `response.getStatus()`를 읽는 시점에 예외가 통과 중이라 상태가 아직 200이다. 클라이언트는 401(또는 500)을 받았는데 액세스 로그에는 `<-- GET /api/projects 200`이 남는다. 3단계에서 예외를 삼키며 JWT 경로에서는 사라졌지만, **다른 필터에서 예외가 나가면 그대로 재현된다.** Observability 단계에서 이 로그로 에러율을 집계하면 그대로 틀린다. (위 "완료 — JWT 검증 필터 3단계" 참조)
+
+- **ERROR dispatch 구간에서 `requestId` MDC가 유실된다.** 필터에서 예외가 나가면 `RequestIdFilter`의 `finally`가 Tomcat의 ERROR dispatch보다 먼저 돌아 MDC를 지운다. 그 결과 스택트레이스와 `/error` 처리 로그가 전부 `[system]`으로 남는다. 응답 헤더의 `X-Request-Id`를 들고 온 문의를 추적할 때 **정작 원인인 스택트레이스가 검색에 안 잡힌다.** 위 `AccessLogFilter` 건과 같은 뿌리(필터 예외 → ERROR dispatch)이므로 함께 다룬다.
+
+- **파일 로그에는 `requestId`가 찍히지 않는다.** `logging.pattern.console`만 설정돼 있고 `logging.pattern.file`이 없어 파일은 Spring 기본 패턴을 쓴다. 콘솔로만 보는 동안은 드러나지 않다가 파일 로그로 디버깅할 때 걸린다. Structured Logging을 정리하는 시점에 두 패턴을 같이 정의한다.
 
 ## 해소된 항목
 

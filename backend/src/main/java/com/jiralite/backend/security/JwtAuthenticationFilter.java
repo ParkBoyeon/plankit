@@ -1,5 +1,7 @@
 package com.jiralite.backend.security;
 
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -39,6 +41,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String token = resolveToken(request);
 
         log.debug("JWT filter: {} {} (token: {})", request.getMethod(), request.getRequestURI(), token != null);
+
+        if (token != null){
+            try {
+                Claims claims = jwtTokenProvider.parseClaimsToken(token);
+                log.debug("JWT parsed: sub={}", claims.getSubject());
+            } catch (JwtException e) {
+                log.debug("JWT invalid: {}", e.getClass().getSimpleName());
+            }
+        }
+
+
         filterChain.doFilter(request, response);
 
 

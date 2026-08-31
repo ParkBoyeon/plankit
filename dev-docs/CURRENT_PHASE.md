@@ -51,7 +51,7 @@ users 테이블 (V2 Migration)              ✅ 완료
   ↓
 Spring Security 설정                     ✅ 완료 (실제 요청 6항목 검증 완료)
   ↓
-JWT 검증 필터                            ← 진행 중 (1~3단계 완료, 4단계부터 남음)
+JWT 검증 필터                            ✅ 완료 (실제 요청 9항목 검증 완료)
   ↓
 Authentication (인증)
   ↓
@@ -61,6 +61,8 @@ Refresh Token (HttpOnly Cookie) + 로그아웃
   ↓
 [Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
+
+**⚠ 확인 필요 — 목록의 `Authentication (인증)`이 JWT 검증 필터 4단계와 겹친다.** 4단계에서 `SecurityContext`를 채우고 컨트롤러가 `@AuthenticationPrincipal`로 사용자를 받는 것까지 끝났으므로, 별도 항목으로 남은 작업이 무엇인지 불분명하다. 로드맵 §4-A Phase 2의 구현 순서(`Access Token → Spring Security → JWT 검증 → Authentication → Authorization`)에서도 두 항목의 경계가 명시되어 있지 않다. **임의로 완료 처리하지 않고 사용자 확인을 기다린다** (`CLAUDE.md` §5).
 
 **2026-08-21에 Refresh Token의 위치를 뒤로 옮겼다** (사용자 결정). 이전에는 Access Token 바로 다음이었다.
 
@@ -824,8 +826,8 @@ GET  /api-docs                    200   /api-docs/** 가 하위 0개도 매칭  
 1단계  아무것도 안 하는 필터를 체인에 등록만 한다        ✅ 완료
 2단계  Authorization 헤더에서 토큰 문자열만 꺼낸다       ✅ 완료
 3단계  파싱 + 예외 삼키기                          ✅ 완료
-4단계  DB 조회 + SecurityContext 채우기            ← 다음
-5단계  회귀 확인 + 문서 갱신
+4단계  DB 조회 + SecurityContext 채우기            ✅ 완료
+5단계  회귀 확인 + 문서 갱신                      ✅ 완료
 ```
 
 #### 등록 방식 — `SecurityConfig`에서 `new` (확정)
@@ -1076,6 +1078,162 @@ POST /api/auth/login      (token: false)                        200  ✅ 회귀 
 덤으로 `resolveToken`의 `isBlank()` 가드가 실제로 도는 것이 증명됐다. 그게 없었으면 빈 문자열이 파싱으로 넘어가 `IllegalArgumentException`이 났을 것이다.
 
 **요청을 보내기 전에 `$T.Length`를 먼저 본다.** 값을 출력하지 않으면서 "담겨 있는가"를 판정하는 유일한 방법이고, 없으면 코드에 없는 문제를 코드에서 찾게 된다.
+
+### 완료 — JWT 검증 필터 4단계 (DB 조회 + SecurityContext, 2026-08-31)
+
+`sub`로 사용자를 조회해 `SecurityContext`를 채운다. **여기서 인증이 실제로 성립하고, 유효한 토큰을 가진 요청이 200을 받는다.**
+
+```text
+4-1  sub → AuthUser 조회 경로 (컨텍스트는 아직 안 채움)
+4-2  SecurityContext 채우기          ← 401 이 200 으로 뒤집히는 지점
+4-3  컨트롤러가 @AuthenticationPrincipal 로 받는다
+4-4  회귀 확인 9건
+```
+
+#### 결정 3가지 (구현 전 확정)
+
+**1. `role`은 매 요청 DB에서 읽는다 (토큰 claim에 넣지 않는다)**
+
+| | A. 매 요청 조회 | B. 토큰에 role claim |
+|---|---|---|
+| 권한 회수 반영 | 즉시 | 최대 30분(TTL) 지연 |
+| 탈퇴한 사용자의 토큰 | 거절 | **통과** |
+| 요청당 쿼리 | +1 | 0 |
+
+A를 택했다. B의 이점(쿼리 0)은 지금 규모에서 체감되지 않는 반면, "권한을 회수했는데 30분간 유효하다"는 Authorization 단계에서 바로 문제가 된다. 그리고 그 지연을 메우려 TTL을 줄이면 Refresh 호출이 늘고 — Redis를 꺼내고 싶어지는 경로다. 프로젝트 결정상 갈 길이 아니다.
+
+> B가 의미를 갖는 것은 인증 서버와 리소스 서버가 분리되어 매 요청 DB 조회가 불가능할 때다. RS256을 API Gateway 단계로 미룬 것과 같은 판단 자리다.
+
+**이 결정이 실제로 사준 것은 4-4에서 증거로 나왔다** — 삭제된 계정의 유효 토큰이 401을 받는다. B였다면 TTL이 남은 동안 200이었다.
+
+**2. `Authentication` 구현체는 `UsernamePasswordAuthenticationToken`**
+
+이름이 JWT와 안 맞지만 Spring Security 생태계에서 사실상 표준 인증 토큰이다. 커스텀 토큰은 두 번째 인증 방식이 생길 때 가치가 난다.
+
+**3. 컨트롤러는 `@AuthenticationPrincipal`로 받고, Service에는 인자로 넘긴다**
+
+`SecurityContextHolder`를 Service에서 직접 읽지 않는다.
+
+```java
+projectService.update(id, request, user.id());   // 시그니처에 드러난다
+projectService.update(id, request);              // 숨는다 — 택하지 않음
+```
+
+전자는 "이 메서드는 누구의 요청인지에 따라 결과가 다르다"가 시그니처에 보인다. Ownership 검사를 빠뜨렸을 때 리뷰에서 잡히느냐가 여기서 갈린다. Service가 ThreadLocal에 의존하지 않아 단위 테스트도 인자만 넘기면 된다.
+
+#### 구조
+
+```text
+JwtAuthenticationFilter → UserService.findAuthUser() → UserMapper.findById() → User
+                                     ↓
+                          AuthUser(id, role) 로 축소
+```
+
+**필터가 Mapper를 직접 부르지 않는다.** `CLAUDE.md`의 계층 규약에서 필터는 컨트롤러보다 바깥이지 Mapper 옆이 아니고, `User`(비밀번호 해시 포함) → `AuthUser` 축소는 Service의 일이다. 회원가입/로그인의 DTO 변환을 Service가 맡은 것과 같은 자리다.
+
+`findById`는 `SELECT ID, ROLE`만 읽는다. 매 요청 도는 쿼리이므로 필요 없는 컬럼(특히 `password`)을 가져오지 않는다.
+
+#### 핵심 3줄과 그 안의 함정 2개
+
+```java
+var authorities = List.of(new SimpleGrantedAuthority("ROLE_" + authUser.role().name()));
+var authentication = new UsernamePasswordAuthenticationToken(authUser, null, authorities);
+SecurityContextHolder.getContext().setAuthentication(authentication);
+```
+
+- **3-arg 생성자여야 한다.** 2-arg(`principal, credentials`)는 `isAuthenticated = false`다 — "아직 인증 안 된, 검증해달라는 요청"을 표현하는 생성자이기 때문이다. 그대로 컨텍스트에 넣으면 **유효한 토큰인데도 401**이 나고, 증상이 3단계와 똑같아 파싱을 의심하며 시간을 쓴다
+- **`"ROLE_"` 접두사.** `hasRole("USER")`는 내부적으로 `ROLE_USER`를 찾고, `hasAuthority("USER")`는 `USER`를 그대로 찾는다. **틀려도 이번 단계에서는 증상이 없다** — 인가 판정이 "컨텍스트가 채워졌나"만 보기 때문이다. Authorization 단계에 가서 전부 403으로 드러나고, 그때는 이 세 줄을 의심하지 않는다. 넣는 곳(필터)과 쓰는 곳(SecurityConfig / `@PreAuthorize`)이 한 화면에 안 보이는 규약이라 문서에 남긴다
+- `credentials = null` — 토큰 문자열을 컨텍스트에 남기지 않는다. 컨텍스트에 담긴 것은 로그·에러 리포트로 새어 나갈 수 있다
+- `clearContext()` / `setDetails(...)`는 넣지 않는다. `STATELESS`라 정리는 `SecurityContextHolderFilter`가 하고, details는 읽는 곳이 없다
+
+#### 예외 분류가 갈린 자리
+
+`try` 범위가 DB 호출까지 넓어졌는데, 결과적으로 분류가 맞다.
+
+```text
+잘못된 토큰(파싱 실패, 숫자 아닌 sub)  → 삼킨다   → 401   인증 실패다
+DB 장애(DataAccessException)          → 안 잡힌다 → 500   서버 오류다
+```
+
+DB가 죽었을 때 401을 주면 클라이언트는 "토큰이 잘못됐나" 하며 재로그인을 시도한다. 결정 1에서 "DB가 죽으면 인증도 죽는다"를 A안의 대가로 받아들였고, **그 대가가 어떤 상태 코드로 나타나는지**가 여기서 정해졌다.
+
+`catch (JwtException | IllegalArgumentException e)`로 넓혀 `NumberFormatException`을 수용했다. 3단계에서 "토큰 없음을 예외로 다루지 않는다"며 catch 확대를 거부한 것과 충돌하지 않는다 — **숫자가 아닌 `sub`는 정상 상태가 아니라 실제로 잘못된 토큰**이고, `JWT invalid` 로그 문구도 사실에 맞다.
+
+다만 사정거리는 넓어졌다. `findAuthUser`와 그 아래 MyBatis에서 올라오는 `IllegalArgumentException`도 함께 삼켜져 서버 문제가 401로 위장될 수 있다. 변환을 `try` 앞으로 빼면 좁힐 수 있으나 `claims`를 밖으로 꺼내야 해 중첩이 는다. **지금은 현재 형태로 두고 트레이드오프만 기록한다.**
+
+#### 밟은 것 — Mapper가 `AuthUser`를 반환하게 했다가 기동 실패
+
+4-1에서 `UserMapper.findById`의 반환 타입을 `AuthUser`로 바꾸고 XML에 `resultType="AuthUser"`를 썼다. **애플리케이션이 기동하지 못했다.**
+
+```text
+Could not resolve type alias 'AuthUser'
+  Cause: ClassNotFoundException: Cannot find class: AuthUser
+  → UserMapper.xml 파싱 실패 → SqlSessionFactory 생성 실패 → 기동 중단
+```
+
+`type-aliases-package: com.jiralite.backend.domain`이 alias를 등록하는 범위인데 `AuthUser`는 `security/`에 있다. FQCN으로 풀 수도 있었지만 그러지 않았다 — **Mapper가 `security` 패키지를 의존하게 되고**(인증 방식을 바꾸면 Mapper가 따라 바뀐다), `AuthUser`는 record라 기본 생성자가 없어 MyBatis 생성자 자동 매핑에 기대야 한다. Mapper는 `User` 반환으로 되돌리고 축소는 Service가 맡았다.
+
+**이 실행의 마지막 줄이 `BUILD SUCCESSFUL`에 exit code 0이었다.** `bootRun`은 앱이 죽어도 Gradle 태스크로는 성공으로 끝난다.
+
+> 포트 충돌로 앱이 안 뜬 것을 "0건"으로 셀 뻔했던 것과 같다. **`Started BackendApplication`을 직접 확인하지 않으면 기동 실패를 성공으로 읽는다.**
+
+#### 밟은 것 — `claims.getId()`는 `sub`가 아니다
+
+조회에 `claims.getId()`를 썼다. 이것은 **`jti` 클레임**(JWT ID)이고, 우리 토큰은 `jti`를 넣지 않으므로 항상 `null`이다. 바로 윗줄에서는 `claims.getSubject()`로 로그를 찍고 있었다.
+
+이름이 짧고 그럴듯해서 눈에 걸리지 않는다 — `getId()`가 "사용자 id"로 읽히지만 JWT 스펙의 다른 필드다.
+
+#### 밟은 것 — 방어하려던 `null`이 아니었다
+
+없는 사용자를 막으려고 `if (claims.getSubject() != null)`을 넣었다. **`null`일 수 있는 것은 조회 결과다.** `sub`는 우리가 서명해 발급한 값이라 사실상 `null`이 아니고, 정작 삭제된 사용자는 그 가드를 통과해 `findAuthUser` 안에서 NPE가 난다. `NullPointerException`은 `JwtException`이 아니므로 catch를 지나가 3-2의 화면(스택트레이스 + `/error` 재처리)이 재현된다.
+
+`findAuthUser`가 `null`을 반환하고 필터가 분기하는 형태로 고쳤다. 호출자가 필터 하나뿐이라 예외보다 간단하고, **예외로 갔다면 필터가 반드시 잡아야 한다** — 필터에서 던진 예외는 `GlobalExceptionHandler`를 타지 않으므로 `UserNotFoundException`을 만들어도 404가 아니라 500이 된다 (3단계에서 확인한 성질).
+
+#### 검증 기록 — 4단계 (실제 요청, 2026-08-31)
+
+```text
+정상 토큰              200   sub=19 → userRole=USER → current user: id=19, role=USER
+헤더 없음              401   (token: false), 파싱 없음
+서명 깨짐              401   SignatureException
+만료                   401   ExpiredJwtException
+접두사 안 자름          401   MalformedJwtException
+소문자 bearer          401   (token: false), 파싱 없음
+숫자 아닌 sub          401   JWT parsed: sub=abc → NumberFormatException
+없는 사용자            401   JWT parsed: sub=20 → JWT user not found: sub=20
+POST /api/auth/login   200   회귀 없음
+
+공통  스택트레이스 0건 / Securing GET /error 0건 / 액세스 로그 상태값 일치
+```
+
+**정상 토큰에서 `Set SecurityContextHolder to anonymous SecurityContext` 줄이 사라졌다.** 1·2단계 검증 기록에 "3·4단계가 뒤집어야 할 줄"로 적어둔 그 줄이고, 여기서 뒤집혔다. 401 요청에서는 그대로 남아 있다.
+
+200이 의도한 동작인지도 본문으로 확인했다 — 빈 껍데기가 아니라 실제 프로젝트 목록이다. 이 프로젝트에서 세 번 배신당한 항목이라 상태 코드만 보고 넘기지 않았다.
+
+`current user` 줄은 `Secured GET /api/projects` **뒤**에 찍히고, 401 요청에서는 나타나지 않는다. **인증 실패가 컨트롤러 앞에서 끝난다**는 뜻이고, 그것을 보장하는 것은 `@AuthenticationPrincipal`이 아니라 `SecurityConfig`의 `anyRequest().authenticated()`다.
+
+#### 검증용 토큰을 만든 방법
+
+만료 / 숫자 아닌 `sub` 두 개는 인스턴스를 재기동하지 않고 **dev secret으로 직접 HS256 서명**해서 만들었다.
+
+```text
+header  {"alg":"HS256"}
+payload {"sub":"abc", "iat":..., "exp":...}      exp 를 과거로 두면 만료 토큰
+sig     HMAC-SHA256(secret, header.payload)      openssl dgst -sha256 -hmac
+```
+
+`application.yaml`의 TTL을 고쳤다 되돌리는 것보다 빠르고 되돌릴 것을 남기지 않는다. 다만 **이 방법은 secret을 알아야만 가능하다** — 운영 secret이 랜덤 바이트여야 하는 이유가 여기 있다 (아래 "확인이 필요한 것" 참조).
+
+"없는 사용자"는 일회용 계정(`tmp4to4`)을 만들어 로그인한 뒤 그 행만 삭제하고 같은 토큰을 재사용했다. **Phase 2-A의 "탈퇴한 사용자의 살아있는 토큰" 시나리오와 같으며, 이미 막혀 있음이 확인됐다.**
+
+#### 아직 안 된 것 (혼동하지 않기 위해 기록)
+
+```text
+됨      인증 — 이 요청이 누구인지 안다
+안 됨   인가 — role 에 따라 다르게 막는 것        Authorization 단계
+안 됨   Ownership — 남의 프로젝트를 못 보게 하는 것  Phase 2-A
+```
+
+지금은 `USER` 토큰만 있으면 **다른 사람의 프로젝트도 전부 보인다.** `authorities`에 `ROLE_USER`를 넣어뒀지만 읽는 곳이 아직 없고, `projects`에 `owner_id`가 없어 구분할 방법 자체가 없다.
 
 ### 확정 — Refresh Token 설계 (구현 전, 2026-08-21)
 

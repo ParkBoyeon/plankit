@@ -55,7 +55,7 @@ JWT 검증 필터                            ✅ 완료 (실제 요청 9항목 �
   ↓
 Authentication (인증)                    ✅ 완료 (JWT 검증 필터 4단계에 포함)
   ↓
-Authorization (Role: USER / ADMIN)
+Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검증 완료)
   ↓
 Refresh Token (HttpOnly Cookie) + 로그아웃
   ↓
@@ -1234,6 +1234,116 @@ sig     HMAC-SHA256(secret, header.payload)      openssl dgst -sha256 -hmac
 ```
 
 지금은 `USER` 토큰만 있으면 **다른 사람의 프로젝트도 전부 보인다.** `authorities`에 `ROLE_USER`를 넣어뒀지만 읽는 곳이 아직 없고, `projects`에 `owner_id`가 없어 구분할 방법 자체가 없다.
+
+### 완료 — Authorization (Role 기반 접근 제어, 2026-09-01)
+
+`role`에 따라 요청을 다르게 막는다. **여기서 401과 403이 갈라진다.**
+
+```text
+1  ADMIN 전용 엔드포인트 1개 (GET /api/admin/users)
+2  SecurityConfig 에 hasRole("ADMIN")        ← 200 이 403 으로 뒤집히는 지점
+3  AccessDeniedHandler 로 403 응답 형식 통일  ← 403 이 401 로 덮이던 것을 막는다
+4  회귀 확인 7건
+```
+
+#### ADMIN 계정을 만든 방법 (마이그레이션에 없으므로 여기 기록한다)
+
+```text
+login_id = admin   (id = 21)
+```
+
+가입 API로 만든 뒤 `UPDATE users SET role = 'ADMIN' WHERE login_id = 'admin'`으로 승격했다. 마이그레이션(`V4`)으로 seed하지 않았다 — **검증용 계정 하나 때문에 고정 비밀번호가 배포에 실려 나가고, 나중에 그 행을 지우는 마이그레이션이 또 필요해진다.** 대신 수동 조작은 흔적이 안 남으므로 이 문서가 유일한 기록이다.
+
+회원가입은 여전히 `UserRole.USER`를 고정으로 넣는다. **가입으로 관리자가 될 수 없다**는 것은 지킬 규칙이지 고칠 제약이 아니다.
+
+#### 결정 — 인가 규칙은 SecurityConfig 한 곳에 쓴다
+
+```java
+.requestMatchers(HttpMethod.GET, "/api/admin/**").hasRole("ADMIN")
+.anyRequest().authenticated()
+```
+
+`@PreAuthorize`(메서드 보안)를 도입하지 않았다. 지금 규칙은 **URL 경로로 갈리므로** 경로 매처가 정확히 그 모양이고, 한 화면에서 전체 정책이 보인다. 로드맵 §Phase 2-A의 "Controller에 권한 검사를 흩뿌리지 않는다"와 같은 자리다. 메서드 보안은 같은 컨트롤러 안에서 대상별로 권한이 갈릴 때 값이 나며, 그 판단은 Ownership에서 한다.
+
+`anyRequest()` **앞에** 두어야 한다. `authorizeHttpRequests`는 첫 매칭에서 끝난다.
+
+관리자 API를 `AuthController`에 붙이지 않고 `AdminUserController`(`/api/admin`)로 가른 이유도 이것이다 — **URL이 곧 정책 단위**가 되어야 위 한 줄이 성립한다.
+
+#### 결정 — Service 메서드 이름에 권한을 섞지 않는다
+
+`UserService.findAll()`이다. `findAdmin()`으로 썼다가 되돌렸다 — 반환하는 것은 전체 사용자이지 관리자 목록이 아니고, **"누가 부를 수 있는가"는 메서드 이름이 아니라 `SecurityConfig`가 표현한다.** 이름에 권한을 담으면 정책이 두 군데로 갈라지고, 나중에 진짜 "ADMIN인 사용자 조회"가 필요할 때 이름이 이미 점유되어 있다.
+
+`UserResponse`도 `SignupResponse`를 재사용하지 않고 새로 만들었다. 필드가 지금 우연히 같을 뿐이고, 공유하면 **관리자 화면의 요구가 가입 응답을 끌고 간다.** SQL(`SELECT`)과 DTO 양쪽에서 `password`를 뺐다 — 가져오지 않은 값은 샐 수 없다.
+
+#### 밟은 것 — 403을 뚫으려고 `permitAll()`을 넣었다
+
+`hasRole("ADMIN")` 자리에 처음 넣은 것은 `permitAll()`이었다. **그 한 줄로 전체 사용자 목록이 무인증 공개가 됐다** — 프로젝트에서 가장 열린 엔드포인트가 관리자 API였다.
+
+`permitAll()`은 "인증을 건너뛴다"이지 "인증을 편하게 한다"가 아니다. 막혀서 나온 401이 정답이었고, 검증하려던 것이 바로 그것이었다.
+
+#### 밟은 것 — 기본 `AccessDeniedHandlerImpl`이 403을 401로 덮었다
+
+`hasRole`을 걸고 USER 토큰으로 호출하니 **403이 아니라 401**이 왔다. 인가 설정을 의심할 자리인데, 로그를 보면 403은 정상적으로 나왔다가 덮인 것이었다.
+
+```text
+AccessDeniedHandlerImpl - Responding with 403 status code   인가 판정 정상
+AccessLogFilter         - <-- GET /api/admin/users 403      여기까지 403
+FilterChainProxy        - Securing GET /error               컨테이너가 재디스패치
+AnonymousAuthentication - Set ... anonymous                 /error 에는 헤더가 없다
+JwtAuthenticationEntryPoint - Unauthorized: GET /error      401 로 덮어씀
+```
+
+기본 핸들러가 `response.sendError(403)`을 부르기 때문이다. `sendError`는 본문을 쓰지 않으므로 서블릿 컨테이너가 `/error`로 ERROR 디스패치를 돌리고, 그 요청에는 `Authorization` 헤더가 없어 `anyRequest().authenticated()`에 걸린다.
+
+**실무에서 가장 나쁜 조합이다** — 프론트는 401을 보고 "만료됐구나" 하며 refresh 후 재시도하고, 다시 401을 받는다. 정작 원인인 "권한 없음"은 응답 어디에도 없다.
+
+`JwtAccessDeniedHandler`를 만들어 `setStatus` + 본문 직접 쓰기로 고쳤다. **본문을 쓰면 응답이 커밋되어 `/error` 디스패치가 일어나지 않는다.** `JwtAuthenticationEntryPoint`가 401에서 이미 피해 간 방식이고, 403 쪽에 그 대응물이 없었을 뿐이다. 두 핸들러는 `exceptionHandling` **같은 블록**에 등록한다 — `.exceptionHandling(...)`을 두 번 부르면 앞 설정을 덮는다.
+
+`error.code`는 `"ACCESS_DENIED"`(Spring 예외 이름)가 아니라 `"FORBIDDEN"`으로 정했다. 나머지 `ErrorResponse` 코드가 프레임워크가 아니라 도메인/HTTP 언어로 쓰여 있다.
+
+> `Securing GET /error` 3건이 로그에 다시 나타났다. 4단계 검증에서 **0건**을 확인 항목으로 못박아둔 지표이고, 인가를 붙이면서 재발한 것을 그 지표가 잡았다.
+
+#### 밟은 것 — Mapper XML 오타는 기동을 통과한다
+
+`CREATED_AT`을 `CREATE_DT` → `CREATE_AT` → `CREATEE_AT`로 세 번 틀렸다. **세 번 모두 컴파일되고 앱도 정상 기동했다.** MyBatis XML은 SQL 문자열이라 Java 컴파일러가 보지 않고, `AuthUser` alias 때(XML 파싱 실패 → 기동 중단)와 달리 **그 요청을 실제로 보내야만** `BadSqlGrammarException`으로 드러난다.
+
+Mapper 변경은 "떴으니 됐다"가 성립하지 않는다. 그리고 컬럼명은 기억이 아니라 `V2__add_users.sql`에서 가져온다.
+
+#### 검증 기록 — Authorization (실제 요청, 2026-09-01)
+
+```text
+ADMIN 토큰   GET /api/admin/users    200   사용자 20명, role=ADMIN 1행(id=21)
+USER 토큰    GET /api/admin/users    403   FORBIDDEN / 권한이 없습니다.
+헤더 없음    GET /api/admin/users    401   UNAUTHORIZED
+만료 토큰    GET /api/admin/users    401   ExpiredJwtException
+서명 깨짐    GET /api/admin/users    401   인증이 인가보다 먼저다
+USER 토큰    GET /api/projects       200   회귀 없음
+자격증명 오류 POST /api/auth/login    401   INVALID_CREDENTIALS (permitAll 회귀 없음)
+
+공통  Securing GET /error 0건 / 스택트레이스 0건 / 액세스 로그 상태값 일치
+본문  password 문자열 0건 / createdAt null 0건
+로그  403 → JwtAccessDeniedHandler "Forbidden"
+      401 → JwtAuthenticationEntryPoint "Unauthorized"
+```
+
+401과 403이 **다른 코드 · 다른 로그 · 다른 핸들러**로 갈린다. 프론트가 "재로그인"과 "권한 없음"을 구분할 수 있고, 로그만 보고도 어느 쪽이었는지 안다.
+
+**필터의 `"ROLE_" + role`이 여기서 처음 검증됐다.** 4단계에서 넣어두고 읽는 곳이 없어 틀려도 증상이 없던 줄이며, ADMIN 200이 그 짝이 맞음을 증명한다.
+
+검증 토큰은 4단계와 같이 **dev secret으로 직접 HS256 서명**해 만들었다(비밀번호 불필요).
+
+#### 로드맵 §Phase 2 검증 항목 충족 현황
+
+```text
+인증되지 않은 요청 → 401              ✅
+인증됐지만 권한 없음 → 403            ✅  이번에
+ADMIN → 관리자 기능 접근 가능          ✅  이번에
+다른 사용자의 Project 접근 → 실패      ❌  Phase 2-A (projects.owner_id 없음)
+```
+
+#### 아직 안 된 것
+
+`GET /api/admin/**`만 `hasRole`이 걸려 있다. 관리자 전용 쓰기 API가 생기면 매처를 다시 판단한다. 그리고 **USER 토큰이면 여전히 남의 프로젝트가 전부 보인다** — Ownership은 Phase 2-A다.
 
 ### 확정 — Refresh Token 설계 (구현 전, 2026-08-21)
 

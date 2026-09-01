@@ -45,3 +45,6 @@ logging:
 jwt:
   secret: ${JWT_SECRET:jira-lite-local-dev-secret-key-do-not-use-in-production}
   access-token-expiration: 30m
+
+auth:
+  refresh-token-expiration: 14d

@@ -47,18 +47,30 @@ users 테이블 (V2 Migration)              ✅ 완료
   ↓
 로그인 1단계 — 자격 증명 검증            ✅ 완료 (토큰 없이 200 / 401)
   ↓
-로그인 2단계 — Access Token 발급         ← 다음
+로그인 2단계 — Access Token 발급         ✅ 완료 (실제 발급 토큰 검증 완료)
   ↓
-Refresh Token (HttpOnly Cookie)
+Spring Security 설정                     ✅ 완료 (실제 요청 6항목 검증 완료)
   ↓
-Spring Security 설정 / JWT 검증 필터
+JWT 검증 필터                            ✅ 완료 (실제 요청 9항목 검증 완료)
   ↓
-Authentication (인증)
+Authentication (인증)                    ✅ 완료 (JWT 검증 필터 4단계에 포함)
   ↓
-Authorization (Role: USER / ADMIN)
+Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검증 완료)
   ↓
-[Phase 2-A] projects.owner_id (V4 Migration) + Ownership 검사
+Refresh Token (HttpOnly Cookie) + 로그아웃
+  ↓
+[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
+
+**`Authentication (인증)`은 JWT 검증 필터 4단계에 포함되어 완료했다** (2026-08-31, 사용자 확인). 4단계에서 `SecurityContext`를 채우고 컨트롤러가 `@AuthenticationPrincipal`로 사용자를 받는 것까지 끝나, 별도 항목으로 남은 작업이 없다. 로드맵 §4-A Phase 2의 구현 순서에서 두 항목의 경계가 명시되지 않았던 부분을 여기서 정리한다 — **다음 작업은 Authorization이다.**
+
+**2026-08-21에 Refresh Token의 위치를 뒤로 옮겼다** (사용자 결정). 이전에는 Access Token 바로 다음이었다.
+
+Refresh Token이 존재하는 이유는 Access Token이 **거절당하기 때문**인데, 검증 필터가 없는 동안에는 만료된 토큰을 들고 가도 모든 API가 200을 준다. 그 상태에서 만들면 `/api/auth/refresh`가 새 토큰을 뱉는 것까지만 확인되고, **정작 이 기능의 전부인 "만료 → 401 → 갱신 → 재시도"를 검증할 수 없다.**
+
+로그인을 1·2단계로 쪼갠 것, Refresh를 로그인에서 떼어낸 것과 같은 판단이다 — 검증되지 않은 것 위에 얹지 않는다. 결과적으로 이 순서는 로드맵 §4-A Phase 2의 구현 순서(`Access Token → Spring Security → JWT 검증 → Authentication → Authorization`)와 정확히 일치하며, 로드맵이 위치를 지정하지 않은 "필요한 경우 Refresh Token을 추가한다"를 그 뒤에 붙인 형태다.
+
+Refresh Token 테이블이 V4를 쓰게 되므로 Phase 2-A의 `projects.owner_id`는 V5가 된다.
 
 ## Phase 2 진행 상황
 
@@ -179,6 +191,8 @@ DB의 password 컬럼                   → $2a$10$ 로 시작하는 60자 해�
 영향             V3 마이그레이션 추가. 회원가입 API에 login_id 입력이 늘고
                  EmailAlreadyExistsException이 대체된다.
                  Phase 2-A의 projects.owner_id는 V4로 밀린다
+                 (이후 Refresh Token 테이블이 V4를 차지해 V5로 다시 밀렸다.
+                  위 "남은 작업" 참조)
 ```
 
 **검토했으나 채택하지 않은 것**
@@ -442,7 +456,7 @@ email "   "  → 400  (@Email이 먼저 차단한다)
 
 ### 확정 — 로그인 / Access Token 설계 (구현 전)
 
-구현 전에 내린 결정이다. **1단계(자격 증명 검증)는 이 결정대로 구현·검증을 마쳤고, 토큰 관련 항목은 아직 코드가 없다.** 아래 "완료 — 로그인 1단계" 참조.
+구현 전에 내린 결정이다. **Access Token까지 이 결정대로 구현·검증을 마쳤다.** 아래 "완료 — 로그인 1단계" / "완료 — 로그인 2단계" 참조. Refresh Token 관련 항목은 아직 코드가 없다.
 
 - **`sub` = PK `id`** — email이나 login_id는 변경 가능한 값이라 토큰이 가리키는 대상이 사라질 수 있다. PK는 불변. 단 JWT 스펙상 `sub`는 문자열이므로 변환이 양쪽에 생기고, **파싱 실패도 "잘못된 토큰"으로 처리**해야 한다
 - **`role`을 토큰에 넣지 않고 매 요청 DB 조회** — 비용은 늘지만 탈퇴/권한강등이 즉시 반영된다. 토큰 무효화 문제를 애초에 만들지 않는 선택. 결과적으로 토큰에는 `sub` + `exp`만 담는다 (email / name도 넣지 않는다)
@@ -450,8 +464,9 @@ email "   "  → 400  (@Email이 먼저 차단한다)
 - **TTL 30분**, HS256(대칭키). 검증자와 발급자가 분리될 때 의미가 생기는 RS256은 API Gateway 단계의 이야기다
     - **키가 설정되지 않으면 기동 실패(fail fast).** 랜덤 키 자동 생성은 재시작마다 기존 토큰을 무효화하면서 원인을 숨긴다. Flyway `baseline-on-migrate`에서 얻은 교훈과 같다 — "기동 실패는 신호다. 그 신호를 끄는 옵션을 켜두지 않는다"
 - **Access Token은 응답 body → 프론트 메모리(Pinia), Refresh Token은 HttpOnly Cookie**
-    - **Refresh는 이번 단계에서 하지 않고 바로 다음 작업으로 분리한다.** Access Token 발급이 검증되지 않은 상태에서 갱신 흐름을 얹으면 문제가 생겼을 때 원인 분리가 안 된다 (로드맵 §2)
-    - Refresh 도입 시 딸려오는 것: 저장 테이블(V4 이후), 회전과 재사용 탐지, `/api/auth/refresh`, 로그아웃, `allowCredentials` / 쿠키 `Path` 스코프 / `SameSite` / CSRF 검토
+    - **Refresh는 이번 단계에서 하지 않고 분리한다.** Access Token 발급이 검증되지 않은 상태에서 갱신 흐름을 얹으면 문제가 생겼을 때 원인 분리가 안 된다 (로드맵 §2)
+        - 당시에는 "바로 다음 작업"으로 뒀으나, 2026-08-21에 **Authorization 이후로 다시 미뤘다.** 같은 논리를 한 단계 더 적용한 결과다 — 토큰을 거절하는 주체(검증 필터)가 없으면 갱신 흐름도 검증할 수 없다. 위 "남은 작업" 참조
+    - Refresh 도입 시 딸려오는 것: 저장 테이블(V4), 회전과 재사용 탐지, `/api/auth/refresh`, 로그아웃, `allowCredentials` / 쿠키 `Path` 스코프 / `SameSite` / CSRF 검토 → 아래 "확정 — Refresh Token 설계"에서 확정했다
 - **로그인 요청 DTO를 새로 만든다.** 기존 `UserRequest` → `SignupRequest` 리네이밍
     - 재사용하면 회원가입의 `@Size(min=8)`이 로그인에도 걸린다. 비밀번호 정책을 강화한 순간 기존 사용자가 **401이 아니라 400**을 받는다. 정책은 가입 시점의 규칙인데 인증 시점에 적용되는 셈. 로그인은 `@NotBlank` 정도면 충분하다
 - **응답은 토큰만.** 사용자 정보를 함께 주면 프론트가 편하지만 "내 정보" API가 아직 없다. 필요해지는 시점에 추가한다 (§9)
@@ -560,6 +575,805 @@ UserMapper SQL 로그 없음        findByLoginId의 Preparing/Parameters 없음
 
 설계 단계에서 "타이밍 공격 방어는 하지 않는다"고 결정했으므로 그대로 둔다. 다만 "샐 수 있다"가 이제 추정이 아니라 **측정값**이다. 나중에 더미 해시 비교를 넣을지 판단할 때 이 수치를 근거로 쓴다.
 
+### 완료 — 로그인 2단계 (Access Token 발급)
+
+1단계에서 예고한 대로 **손댄 곳은 반환 타입뿐이다.** 조회·대조·401 로직은 한 줄도 바뀌지 않았다.
+
+```text
+LoginResponse             String accessToken 단일 필드. of(String) 팩토리
+                          도메인을 받지 않으므로 from()이 아니라 of()
+JwtTokenProvider          security/ 패키지. @Component, 생성자에서 JwtProperties 주입
+  secretKey               생성자에서 1회 생성해 필드 보관
+  createAccessToken(Long) sub / iat / exp만 담아 서명한 문자열 반환
+validateCredentials()     void → User 반환 (조회는 여전히 1회)
+UserService.login()       void → LoginResponse
+AuthController.login()    ApiResponse<Void> → ApiResponse<LoginResponse>
+```
+
+`JwtTokenProvider`를 `config/`가 아니라 `security/`에 뒀다. `config/`의 다른 클래스(`WebConfig` / `JwtProperties`)는 **기동 시점에 설정을 구성**하는 것들이고, 이것은 요청마다 호출되어 실제 일을 하는 컴포넌트다. 다음 단계의 JWT 검증 필터가 같은 자리에 들어온다.
+
+**`SecretKey`를 생성자에서 만드는 이유는 재사용이 아니라 fail fast다.** `Keys.hmacShaKeyFor`는 키 길이를 검증하므로, 생성자에서 만들면 secret이 잘못됐을 때 첫 로그인이 아니라 **기동 시점에** 터진다. 짧은 secret으로 바꿔 기동 실패를 실제로 확인했다.
+
+#### 구현 중 실제로 밟은 함정 — 알고리즘이 조용히 바뀌어 있었다
+
+**결정은 HS256이었는데 실제로는 HS384로 서명되고 있었다.**
+
+```java
+.signWith(secretKey)   // ← 알고리즘 미지정
+```
+
+jjwt는 알고리즘을 명시하지 않으면 **주어진 키가 감당할 수 있는 가장 강한 HMAC 알고리즘을 고른다.**
+
+```text
+키 ≥ 512bit → HS512
+키 ≥ 384bit → HS384    개발용 secret 55바이트 = 440bit → 여기에 걸렸다
+키 ≥ 256bit → HS256
+```
+
+문제는 알고리즘이 무엇이냐가 아니라 **알고리즘이 secret 길이에 따라 조용히 바뀐다**는 점이다. 운영에서 `JWT_SECRET`을 64바이트로 바꾸면 HS512가 된다. 발급만 하는 지금은 아무 일도 나지 않지만, 검증 필터가 특정 알고리즘을 기대하도록 짜이면 **환경마다 다르게 터진다.**
+
+```java
+.signWith(secretKey, Jwts.SIG.HS256)   // 명시하면 키 길이와 무관하게 고정
+```
+
+명시하면 키가 모자랄 때 예외로 터진다. 이 프로젝트가 지켜온 fail fast와 같은 방향이다.
+
+**이 함정은 지금까지의 것들과 결이 다르다.** 로그 노출 2건은 *새어나간* 것이었고 로그를 보면 드러났다. 이건 **컴파일도 통과하고 요청도 200으로 성공하는데 결정과 다르게 동작한** 경우다. 발급된 토큰의 헤더를 직접 디코딩하기 전까지는 어디에도 나타나지 않았다.
+
+> 응답이 성공했다는 것은 **의도한 대로 동작했다는 증거가 아니다.** 나가는 값 자체를 열어봐야 하는 종류가 있다.
+
+#### 검증 기록 — Access Token (2026-08-21)
+
+발급된 토큰을 직접 디코딩해 확인:
+
+```text
+HEADER  : {"alg":"HS256"}                              결정과 일치 (수정 후)  ✅
+PAYLOAD : {"sub":"1","iat":...,"exp":...}
+  sub                 "1" — 문자열, PK 기준                                  ✅
+  role / email / name 없음 — payload는 누구나 읽는다는 전제 유지             ✅
+  exp - iat           1800초 = 30분, accessTokenExpiration 반영              ✅
+```
+
+실제 요청으로 확인:
+
+```text
+[정상]
+맞는 자격 증명    → 200, data.accessToken에 토큰 문자열                      ✅
+
+[실패 — 1단계 동작 유지]
+틀린 비밀번호     → 401 INVALID_CREDENTIALS (토큰 없음)                      ✅
+없는 아이디       → 401                                                      ✅
+loginId / password 공백 → 400 (검증이 인증보다 먼저)                         ✅
+
+[기동]
+짧은 secret       → 기동 실패 (fail fast 확인 후 원복)                       ✅
+
+[로그]
+로그 전체에서 "eyJ" 검색 → 0건                                               ✅
+```
+
+`AccessLogFilter`에는 **응답 body를 읽는 경로 자체가 없다.** method / uri / status / 소요시간만 남긴다. 토큰이 샐 자리가 구조적으로 없다는 것을 이번에 코드로 확인했다 (Phase 1에서 "로그인 요청 대비"로 만들어 둔 전제의 검증).
+
+#### `@Size(min = 32)`가 보장하는 것과 못 하는 것
+
+`JwtProperties.secret`의 `@Size(min = 32)`는 **문자 수**를 센다. HS256이 요구하는 것은 **32바이트**다. 처음에는 이 둘이 어긋날 수 있다고 봤지만, UTF-8에서는 어떤 문자든 최소 1바이트이므로 `바이트 수 ≥ 문자 수`가 항상 성립한다. **32자를 통과했으면 32바이트는 보장된다.** 길이에 관해서는 이 검증으로 충분하다.
+
+못 막는 것은 **엔트로피**다. 개발용 `jira-lite-local-dev-secret-key-do-not-use-in-production`은 55바이트지만 읽을 수 있는 영어 문구라 실제 추측 난이도는 길이가 시사하는 것보다 훨씬 낮다. `@Size`는 이것을 통과시킨다. 개발용으로는 문제없다. 아래 "확인이 필요한 것"에 운영 항목으로 남긴다.
+
+### 확정 — JWT 검증 필터 / Spring Security 설계 (구현 전, 2026-08-21)
+
+**다음 작업의 설계다. 구현 전에 결정만 고정한다.** Access Token / Refresh Token과 같은 방식이다.
+
+#### 스타터 추가의 파급 (결정과 무관하게 발생하는 것)
+
+`spring-boot-starter-security`를 추가하는 순간 자동 설정이 켜지고, 손대지 않은 기존 API가 전부 영향을 받는다.
+
+```text
+모든 요청에 인증 요구      Project/Task API 10개가 401
+폼 로그인 / 기본 사용자     /login 리다이렉트, 콘솔에 랜덤 비밀번호
+CSRF 보호 활성화          POST /api/auth/login 이 403이 된다
+세션 생성                 JSESSIONID. STATELESS를 지정하지 않으면 JWT와 이중 상태가 된다
+```
+
+- **CSRF를 끄더라도 "왜 지금은 꺼도 되는가"를 기록해야 한다.** 근거는 "쿠키를 쓰지 않으므로 CSRF 표적이 아니다"인데, **Refresh Token을 쿠키로 넣는 순간 이 전제가 깨진다.** 근거를 안 남기면 그때 재판단할 계기가 없다
+- **CORS는 Security 필터 체인에서 따로 처리해야 한다.** 현재 `WebConfig`의 설정은 MVC 레벨이고 Security 필터가 그보다 바깥이라, Security가 먼저 거절하면 CORS 헤더 없이 응답이 나간다. **브라우저에는 "CORS 에러"로 보이고 실제 원인인 401은 어디에도 나타나지 않는다.** 프리플라이트(`OPTIONS`)도 인증 없이 오므로 함께 막힌다
+
+#### 결정 5가지 (2026-08-21 확정)
+
+```text
+1. UserDetailsService          도입하지 않는다
+2. 토큰 검증 실패              SecurityContext를 채우지 않고 통과시킨다
+3. Authentication의 principal  AuthUser(Long id, UserRole role)
+4. AccessDeniedHandler(403)    이번에 구현하지 않는다 → Authorization 단계
+5. Swagger 경로                permitAll. 운영 노출은 프로파일 도입 시점의 TODO
+```
+
+**1번이 가장 무거운 결정이었다.** 나머지 넷은 되돌리기 쉽지만 1번은 인증 구조 전체의 모양을 정하고 Refresh Token 설계에도 영향을 준다.
+
+- **A안(도입 안 함)의 근거** — `UserDetailsService`는 "자격 증명으로 사용자를 찾아 비밀번호를 대조한다"를 위한 추상화인데, JWT 검증 시점에는 비밀번호가 관여하지 않는다. 필요한 것은 "이 id의 사용자가 아직 유효한가"뿐이라 **용도가 맞지 않는 추상화를 끼워 넣는 꼴**이 된다. `ProjectService`를 interface+impl로 나누지 않은 것과 같은 판단이다
+    - 이미 `UserService.login()`이 조회와 BCrypt 대조를 직접 한다. 도입하면 인증 경로가 둘로 보인다
+    - **⚠ 이 결정은 코드에 쓰지 않으면 지켜지지 않는다.** 스타터의 자동 설정이 기본 `UserDetailsService`를 만들고 있었다. 아래 "1·2단계"의 해결 항목 참조
+- **로드맵과의 관계.** 로드맵 §4-A Phase 2는 "Spring Security를 사용해 인증과 인가의 흐름을 이해한다"고 요구한다. 이 결정을 택해도 `SecurityFilterChain`, 필터 체인 순서, `SecurityContextHolder`, `AuthenticationEntryPoint`, `@PreAuthorize`는 모두 Security의 것을 쓰고 **안 쓰는 것은 `UserDetailsService` 하나뿐**이므로 로드맵의 요구를 충족한다고 본다
+    - 검토했으나 택하지 않은 것: **표준 경로(B안)를 한 번 겪어보는 것 자체를 학습 목적으로 삼는 방향.** 방어 가능한 선택이었으나, 용도가 맞지 않는 추상화를 학습을 위해 끼워 넣는 것보다 위의 판단을 우선했다
+- **2번 A안의 근거** — B안(필터가 즉시 401)은 `permitAll` 경로까지 막는다. 프론트가 인터셉터로 모든 요청에 토큰을 붙이면, **만료된 토큰을 든 채로 다시 로그인하려는 순간 로그인이 401로 막혀 갱신도 재로그인도 못 하는 상태**가 된다. A안은 "필터는 판단하지 않는다 — 누구를 막을지는 인가 설정이 결정한다"로 관심사가 나뉜다
+    - A안에서도 실패 사유는 로그로 남긴다: 헤더 없음(정상) / Bearer 형식 아님 / 서명 불일치 / 만료 / `sub` 파싱 실패. **토큰 값 자체는 남기지 않는다** (BCrypt 해시·평문 비밀번호와 같은 자리)
+- **3번 C안의 근거** — A안은 컨트롤러가 도메인에 접근하게 되고 `password` 해시가 `SecurityContext`에 상주한다. B안은 role이 필요할 때 재조회가 생긴다. 어차피 role을 매 요청 조회하기로 했으므로 **조회한 값을 버리지 않고 담는** C안이 낫다. Phase 2-A의 Ownership 검사가 이 값을 쓴다
+
+#### 401 응답 봉투 (`AuthenticationEntryPoint`)
+
+Security 필터는 DispatcherServlet 바깥이라 **`@RestControllerAdvice`를 타지 않는다.** 401 봉투를 만드는 곳이 두 군데가 된다.
+
+다만 `ApiResponse` / `ErrorResponse`가 `dto/`의 공용 record이므로 EntryPoint에서 그대로 조립해 `ObjectMapper`로 직렬화하면 된다. **봉투 구조가 두 벌로 갈라질 위험은 없다.**
+
+```text
+status        401
+contentType   application/json;charset=UTF-8   빠뜨리면 한글 메시지가 깨진다
+code          UNAUTHORIZED
+requestId     넣지 않는다 (4xx에는 넣지 않는 기존 규칙 유지)
+로그           WARN + 메시지만 (4xx 정책 유지)
+```
+
+**여기서 Phase 1에서 미뤄둔 검증 항목이 닫힌다** — `RequestIdFilter`의 `@Order`(`HIGHEST_PRECEDENCE + 10`)가 Security 기본값(-100)보다 앞이라는 전제. 계산상으로는 앞이지만 **실제 401 응답의 헤더와 로그로 확인**하는 것이 이 항목의 요지다.
+
+#### 열어둘 경로
+
+```text
+permitAll      POST /api/auth/signup, POST /api/auth/login
+               /swagger-ui/**, /api-docs/**
+authenticated  나머지 전부
+```
+
+- **메서드까지 지정한다.** `/api/auth/**`를 통째로 열면 나중에 붙을 Refresh·로그아웃이 열린 채로 시작된다
+- **`/error` 주의** — Security가 막을 때 서블릿 컨테이너가 `/error`로 포워딩하면 원래 오류가 401로 덮인다. 2번 A안에서는 EntryPoint가 직접 응답을 쓰므로 포워딩이 없을 것으로 보이나 확인이 필요하다. 증상이 나오면 의심할 자리로 기억해둔다
+
+#### 확인해둘 함정
+
+```text
+필터에 @Component를 붙이면 두 번 실행된다
+  Boot가 서블릿 컨테이너에 자동 등록하고 Security 체인에도 등록되기 때문
+  기존 RequestIdFilter / AccessLogFilter는 체인 밖이라 @Component가 맞다
+  JwtAuthenticationFilter는 등록 방식을 의식해서 정해야 한다
+  → SecurityConfig에서 new 로 생성하기로 확정. 아래 "1·2단계" 참조
+
+SessionCreationPolicy.STATELESS 미지정 시 세션이 생긴다
+  JWT를 쓰면서 JSESSIONID로도 인증되는 상태가 된다
+
+매 요청 DB 조회는 SQL 로그에 남지 않는다
+  UserMapper가 INFO로 눌려 있다 (BCrypt 해시 노출 방지)
+  "조회가 도는지" 로그로 확인하려 하면 안 보인다
+
+탈퇴/삭제된 사용자의 토큰
+  서명은 유효하나 DB에 행이 없다 → 401
+  role을 토큰에 넣지 않고 매 요청 조회하기로 한 이유가 이 경우다. 실제로 확인할 가치가 있다
+
+"없어야 할 것이 없다"는 확인은 기동 성공과 함께 봐야 한다
+  기동에 실패한 앱의 로그에서는 무엇을 세도 0건이다
+  부재를 확인할 때는 존재해야 할 것(Started BackendApplication 등)을 대조군으로 둔다
+```
+
+### 완료 — Spring Security 설정 (필터 없이 체인만, 2026-08-26)
+
+**JWT 검증 필터는 일부러 체인에 넣지 않았다.** 스타터 도입의 파급과 토큰 검증 로직을 한 번에 다루면 401이 났을 때 원인이 체인 설정 / 필터 / 토큰 파싱 세 곳으로 갈라진다. 로그인을 1·2단계로 쪼갠 것, Refresh를 뒤로 민 것과 같은 판단이다. 먼저 "인증 안 된 요청이 401이 된다"를 토큰 없이 확정했다.
+
+```text
+build.gradle              spring-security-crypto → spring-boot-starter-security 교체
+                          스타터가 crypto를 포함하므로 BCryptPasswordEncoder는 그대로 동작
+config/SecurityConfig     SecurityFilterChain 한 개 + CorsConfigurationSource 빈
+  csrf                    disable (근거를 코드 주석으로 남김)
+  formLogin / httpBasic   disable
+  sessionManagement       STATELESS
+  authorizeHttpRequests   POST /api/auth/signup, POST /api/auth/login (메서드까지 지정)
+                          /swagger-ui.html, /swagger-ui/**, /api-docs/**
+                          anyRequest().authenticated()
+  exceptionHandling       JwtAuthenticationEntryPoint
+security/JwtAuthenticationEntryPoint
+                          401 + application/json;charset=UTF-8 + ApiResponse.error 봉투 직접 작성
+                          WARN 로그는 method / URI 만 (Authorization 헤더 값은 남기지 않는다)
+config/WebConfig          삭제
+```
+
+#### CORS를 `CorsConfigurationSource` 빈 하나로 합쳤다 (`WebConfig` 삭제)
+
+Security 필터가 DispatcherServlet보다 바깥이라 MVC 레벨 설정은 Security가 거절한 응답에 적용되지 않는다. 두 벌을 유지하면 **설정이 두 개인데 어느 쪽이 먹는지 모르는 상태**가 된다 — 설정이 없는 것보다 나쁘다. `CLAUDE.md`의 CORS 절도 함께 갱신했다.
+
+옮기면서 밟은 것: **`CorsRegistry`와 `CorsConfiguration`은 기본값이 다르다.** 전자는 미지정 시 기본값이 채워지지만 `new CorsConfiguration()`은 전 필드가 null이라 아무것도 허용되지 않는다. 옮길 때 원래 명시돼 있지 않던 값(`maxAge` 등)까지 직접 써야 했다.
+
+`allowCredentials`는 **`false`로 둔다.** 쿠키를 하나도 쓰지 않는 지금 켜면 얻는 것이 없고, CSRF를 끈 근거("쿠키를 쓰지 않으므로")와 설정이 어긋난 채 남는다. 무엇보다 Refresh Token을 쿠키로 넣을 때 `false → true`로 바꾸는 그 순간이 CSRF 재판단과 프론트 `withCredentials`를 강제로 떠올리게 하는 자리다. 미리 켜두면 그때 아무것도 걸리지 않는다.
+
+#### 구현 중 실제로 밟은 함정 — Swagger 진입 경로가 매처에 안 걸렸다
+
+```text
+/swagger-ui/index.html   200   ← 매처 /swagger-ui/** 에 걸린다
+/swagger-ui.html         401   ← 진입 경로. 점(.)이지 슬래시(/)가 아니라 안 걸린다
+```
+
+`application.yaml`의 `springdoc.swagger-ui.path`가 `/swagger-ui.html`이고, 브라우저는 이 주소로 먼저 들어간다. **`/swagger-ui/index.html`을 직접 치면 열리기 때문에 "Swagger는 열린다"고 착각하기 쉬운 자리다.** 세 경로(`/swagger-ui.html`, `/swagger-ui/index.html`, `/api-docs`)를 따로 찍어서 발견했다.
+
+매처에 `/swagger-ui.html`을 추가해 해결했다. 설정을 코드에 맞추려고 `swagger-ui.path`를 바꾸는 길도 있었지만 순서가 거꾸로다.
+
+#### 검증 기록 — Spring Security 설정 (실제 요청, 2026-08-26)
+
+```text
+POST /api/auth/login              200   CSRF가 POST를 막지 않는다                     OK
+GET  /api/projects (헤더 없음)     401   {"success":false,"error":{"code":"UNAUTHORIZED"}}
+                                        charset 살아있어 한글 안 깨짐
+                                        requestId 필드 없음 (4xx 규칙 유지)          OK
+  응답 헤더 X-Request-Id           있음  RequestIdFilter가 Security보다 앞            OK
+  응답 헤더 Set-Cookie             없음  STATELESS 동작                              OK
+OPTIONS /api/projects             200   Allow-Origin / Allow-Methods
+                                        Expose-Headers: X-Request-Id                OK
+GET  /swagger-ui.html             302   → /swagger-ui/index.html (매처 추가 후)      OK
+GET  /swagger-ui/index.html       200                                               OK
+GET  /api-docs                    200   /api-docs/** 가 하위 0개도 매칭              OK
+```
+
+**여기서 Phase 1에서 미뤄둔 항목이 닫혔다** — `RequestIdFilter`의 `@Order`(`HIGHEST_PRECEDENCE + 10`)가 Security 기본값(-100)보다 앞이라는 전제. 계산이 아니라 실제 401 응답 헤더로 확인했다. Security 필터가 거절한 응답에도 요청 ID가 붙으므로 **인증 실패를 서버 로그와 대조할 수 있다.** 프리플라이트 응답의 `Access-Control-Expose-Headers: X-Request-Id`까지 나왔으니 브라우저에서도 읽힌다.
+
+모든 응답에 `Vary: Origin`이 붙은 것이 CORS가 MVC가 아니라 Security 체인에서 돌고 있다는 증거다.
+
+#### 구현 중 정리한 것
+
+- `AuthenticationEntryPoint`는 **Spring Security가 제공하는 인터페이스**다. 처음에 같은 이름의 인터페이스를 직접 선언했고, `javax.naming.AuthenticationException`(JNDI의 것)이 자동 import로 딸려왔다. 이름이 흔한 타입은 import 줄의 패키지를 확인해야 한다
+- 구현체는 `security/`에 두고 이름을 `JwtAuthenticationEntryPoint`로 구체화했다. `SecurityConfig`는 인터페이스 타입으로 주입받으므로 패키지를 옮겨도 영향이 없었다
+- `commence()`는 `ResponseEntity`를 반환할 수 없다. 서블릿 필터 층이라 `HttpServletResponse`에 직접 쓴다. **상태·Content-Type을 본문보다 먼저** 세팅해야 한다 — 본문을 쓰기 시작하면 응답이 커밋되고 이후 헤더 변경이 조용히 무시된다
+- `response.sendError()`를 쓰지 않았다. 서블릿 컨테이너가 `/error`로 포워딩해 봉투가 덮인다 (설계 문서의 "`/error` 주의" 항목)
+
+### 완료 — JWT 검증 필터 1·2단계 (등록 / 헤더 추출, 2026-08-27)
+
+필터를 한 번에 완성하지 않고 단계로 쪼갰다. 지금까지와 같은 이유다 — 401이 났을 때 원인이 **등록 방식 / 헤더 추출 / 토큰 파싱**으로 갈라지지 않게 한다.
+
+```text
+1단계  아무것도 안 하는 필터를 체인에 등록만 한다        ✅ 완료
+2단계  Authorization 헤더에서 토큰 문자열만 꺼낸다       ✅ 완료
+3단계  파싱 + 예외 삼키기                          ✅ 완료
+4단계  DB 조회 + SecurityContext 채우기            ✅ 완료
+5단계  회귀 확인 + 문서 갱신                      ✅ 완료
+```
+
+#### 등록 방식 — `SecurityConfig`에서 `new` (확정)
+
+`@Component` / `@Bean` 어느 쪽도 붙이지 않는다. 붙이면 Boot가 서블릿 필터로도 등록해 **체인 밖에서 한 번 더 돈다.** `FilterRegistrationBean`으로 자동 등록을 끄는 길도 있으나 "등록했다가 취소하는" 구조가 된다. 이 필터는 Security 체인 안에서만 의미가 있으므로 애초에 빈으로 두지 않는다.
+
+대가는 **의존성을 손으로 넘겨야 한다는 것**이다. `SecurityConfig`가 생성자로 `JwtTokenProvider`를 받아 `new JwtAuthenticationFilter(...)`에 전달한다. 주입 지점이 눈에 보이는 한 곳에 모이는 것은 오히려 이득이다.
+
+앵커는 `UsernamePasswordAuthenticationFilter`. `formLogin`을 껐으니 그 필터는 체인에 없지만 `addFilterBefore`의 기준은 **타입의 체인상 위치**이지 실제 존재 여부가 아니다. 중요한 것은 `AuthorizationFilter`(인가 판정)와 `ExceptionTranslationFilter`(401 발생)보다 앞이라는 점이다.
+
+```text
+DisableEncodeUrlFilter, WebAsyncManagerIntegrationFilter, SecurityContextHolderFilter,
+HeaderWriterFilter, CorsFilter, LogoutFilter, JwtAuthenticationFilter,
+RequestCacheAwareFilter, SecurityContextHolderAwareRequestFilter,
+AnonymousAuthenticationFilter, SessionManagementFilter,
+ExceptionTranslationFilter, AuthorizationFilter
+```
+
+`CorsFilter` 뒤라 프리플라이트도 안전하다. 계산이 아니라 기동 로그(`Will secure any request with filters:`)로 확인했다.
+
+#### 헤더 추출 — `Bearer` 대소문자를 구분한다 (확정)
+
+`startsWith("Bearer ")`로 엄격하게 판별한다. RFC 6750상 인증 스킴 이름은 대소문자를 구분하지 않으므로 **규격보다 좁게 받는 선택**이다. 프론트를 직접 만드는 상황이라 방어 가능하다고 판단했다. 외부 클라이언트가 붙는 시점에 재판단할 자리다.
+
+```text
+접두사 상수 BEARER_PREFIX 를 두고 substring(BEARER_PREFIX.length())
+  → 숫자 7을 직접 쓰면 접두사 문자열과 자르는 길이가 따로 관리되어 어긋난다
+header == null 을 || 왼쪽에
+  → short-circuit 이라 헤더 없는 요청에서 startsWith 가 호출되지 않는다
+```
+
+#### 해결 — 결정 1번이 자동 설정에 의해 무력화되어 있었다
+
+**결정은 "`UserDetailsService`를 도입하지 않는다"였는데, 기동 로그를 보니 하나가 만들어져 있었다.**
+
+```text
+INFO  UserDetailsServiceAutoConfiguration - Using generated security password: 02473160-...
+INFO  InitializeUserDetailsManagerConfigurer - Global AuthenticationManager configured with
+                                               UserDetailsService bean with name inMemoryUserDetailsManager
+```
+
+`spring-boot-starter-security`는 `UserDetailsService` / `AuthenticationProvider` 빈이 **하나도 없을 때** 기본 인메모리 사용자(`user` + 랜덤 비밀번호)를 만든다. `SecurityFilterChain` 빈을 정의해도 이 자동 설정은 꺼지지 않는다.
+
+당장 뚫리지는 않는다 — `formLogin` / `httpBasic`을 껐으므로 그 계정으로 들어올 경로가 없다. 문제는 성격이다.
+
+```text
+결정과 실제가 다르다        문서에는 "도입하지 않았다"고 적혀 있는데 컨텍스트에는 존재한다
+나중에 조용히 열린다        누군가 httpBasic 을 켜는 순간 의도하지 않은 계정이 이미 살아 있다
+기동마다 비밀번호가 로그로   랜덤이지만 남는 것은 남는 것이다
+```
+
+**HS256이 HS384로 조용히 바뀌어 있던 것과 같은 종류다.** 컴파일도 통과하고 요청도 정상인데 결정과 다르게 동작하며, 기동 로그를 직접 읽기 전에는 어디에도 드러나지 않았다.
+
+> 결정은 문서에 적는 것으로 지켜지지 않는다. **코드에 쓰지 않은 결정은 프레임워크의 기본값이 대신 정한다.**
+
+대응 — 자동 설정을 명시적으로 제외했다.
+
+```java
+@SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)
+```
+
+이제 결정 1번이 코드에 드러난다. **로그인이 깨지지 않는다는 점이 결정 1번이 옳았다는 증거이기도 하다** — `UserService.login()`이 조회와 BCrypt 대조를 직접 하고 `AuthenticationManager`를 쓰지 않기 때문이다. 표준 경로(B안)를 택했다면 이 자동 설정을 뺄 수 없었다.
+
+#### 검증 기록 — 1·2단계 (실제 요청, 2026-08-27)
+
+로그 파일이 없어(콘솔 전용) `--logging.file.name`으로 파일 로그를 켜고 **8093 포트에 별도 인스턴스**를 띄워 확인했다. 개발 중인 8092 인스턴스는 건드리지 않았다.
+
+```text
+[1단계 — 등록]
+요청 1건당 "JWT filter:" 로그 1줄        이중 등록 없음                        ✅
+기동 로그의 필터 목록                     JwtAuthenticationFilter < AuthorizationFilter  ✅
+
+[2단계 — 헤더 추출]  네 요청 모두 401 이 정상. 보는 것은 상태 코드가 아니라 로그다
+헤더 없음                → (token: false)                                      ✅
+"Bearer <토큰>"          → (token: true)                                       ✅
+접두사 없이 토큰만        → (token: false)                                      ✅
+"bearer <토큰>" 소문자    → (token: false)   대소문자 구분 동작                  ✅
+
+[자동 설정 제외 후]
+generated security password / inMemoryUserDetailsManager  → 0건                ✅
+Started BackendApplication                                → 정상 (대조군)       ✅
+POST /api/auth/login                                      → 200, 토큰 127자     ✅
+GET  /api/projects (헤더 없음)                             → 401                 ✅
+GET  /swagger-ui.html                                     → 302                 ✅
+```
+
+로그에 다음 단계가 할 일이 그대로 보인다.
+
+```text
+[s2-bearer] AnonymousAuthenticationFilter - Set SecurityContextHolder to anonymous SecurityContext
+```
+
+**토큰이 있는데도 익명으로 채워졌다.** 아직 컨텍스트를 채우지 않으니 당연하며, 3·4단계가 뒤집어야 할 줄이 이것이다.
+
+#### 확인 과정에서 밟은 것 — 부재 확인에는 대조군이 필요하다
+
+자동 설정 제외를 확인하려고 재기동했는데 **포트 충돌로 앱이 아예 뜨지 못했고, 세고 있던 "0건"은 그대로 0이었다.** 앱이 안 떴으니 당연히 0이다.
+
+`Started BackendApplication`을 함께 확인해서 걸렀다. "200이 의도한 동작의 증거가 아니다"와 같은 종류이며, **부재를 증명할 때는 존재해야 할 것을 대조군으로 둬야 한다.**
+
+#### 토큰 값을 확인하는 법 (로그를 쓰지 않고)
+
+"토큰을 로그에 남기지 않는다"와 "제대로 잘렸는지 확인한다"가 충돌하는 자리다. 정리해둔다.
+
+```text
+1순위  디버거 브레이크포인트     화면에만 보이고 어디에도 남지 않는다
+2순위  값이 아니라 성질을 찍는다  length() / startsWith("ey") / 점(.)의 개수
+        → 셋이면 "제대로 잘렸는가"는 판정되고, 셋 다 토큰을 복원할 수 없다
+3순위  3단계의 파싱 결과가 대신 증명한다
+        접두사가 안 잘림 → MalformedJwtException
+        한 글자 잘림     → SignatureException
+        정상             → Claims 반환
+```
+
+PowerShell로 확인할 때도 같은 기준을 적용한다. `$T`를 그대로 출력하지 않고 `$T.Length`만 본다.
+
+### 완료 — JWT 검증 필터 3단계 (파싱 + 예외 삼키기, 2026-08-31)
+
+토큰 문자열을 실제로 파싱하고, 실패하면 **예외를 삼킨다.** `SecurityContext`는 아직 채우지 않는다 — 그것은 4단계다.
+
+3단계 안에서도 다시 쪼갰다. 3-2를 따로 둔 것이 이번 단계의 수확 대부분을 만들었다.
+
+```text
+3-1  파싱 호출만 끼워넣는다 (예외 처리 없이)     sub 가 찍히는지
+3-2  깨진 토큰을 보내 예외가 안 잡힐 때를 직접 본다
+3-3  JwtException 을 잡아서 삼킨다
+3-4  회귀 확인
+```
+
+#### 코드
+
+```java
+if (token != null) {
+    try {
+        Claims claims = jwtTokenProvider.parseClaimsToken(token);
+        log.debug("JWT parsed: sub={}", claims.getSubject());
+    } catch (JwtException e) {
+        log.debug("JWT invalid: {}", e.getClass().getSimpleName());
+    }
+}
+
+filterChain.doFilter(request, response);
+```
+
+세 상태가 코드에 그대로 드러난다.
+
+```text
+토큰 없음      if 밖으로 통과        정상 흐름. 판정은 AuthorizationFilter 몫
+토큰 유효      JWT parsed: sub=      4단계가 여기에 컨텍스트 채우기를 끼워넣는다
+토큰 무효      JWT invalid: 예외명    컨텍스트 비운 채 통과 → EntryPoint 401
+```
+
+내린 결정과 근거:
+
+- **catch 안에서 `response`를 건드리지 않는다.** 직접 `setStatus(401)`을 쓰면 401 봉투를 만드는 곳이 `JwtAuthenticationEntryPoint`와 필터 두 벌이 된다. 컨텍스트를 비운 채 통과시키면 이미 검증된 EntryPoint 경로가 그대로 재사용된다 — **401을 만드는 주체를 하나로 유지한다**
+- **`filterChain.doFilter`를 `try` 안에 넣지 않는다.** 넣으면 컨트롤러/서비스에서 올라온 `JwtException`까지 필터가 삼킨다. 지금은 그런 경로가 없지만 Refresh Token 단계에서 서비스가 refresh 토큰을 파싱하기 시작하면 생긴다. `try` 범위는 파싱 두 줄까지다
+- **만료를 따로 잡지 않는다.** `ExpiredJwtException` / `MalformedJwtException` / `SignatureException`을 `JwtException` 하나로 받는다. 만료를 구분해야 하는 것은 프론트가 "만료 → 갱신 재시도"와 "위조 → 로그아웃"을 나눠야 하는 Refresh Token 단계이고, 그때 `error.code`를 나눈다. 지금 나누면 쓰는 곳 없는 분기가 된다
+- **로그는 `e.getClass().getSimpleName()`까지.** `getMessage()`는 jjwt가 토큰 일부를 담는 경우가 있고, 스택트레이스는 남기지 않는다. 잘못된 토큰은 예외 상황이 아니라 **정상적인 거절 경로**다. `warn`이 아니라 `debug`인 이유도 같다
+
+#### 3-2에서 발견 — 401 봉투가 나와도 의도의 증거가 아니다
+
+예외를 안 잡은 상태로 깨진 토큰을 보냈다. **예상은 500 + 봉투 아님이었는데, 클라이언트는 401 + 정상 봉투를 받았다.** 그런데 서버 안에서는 스택트레이스가 나 있었다.
+
+```text
+JwtAuthenticationFilter 에서 SignatureException
+  ↓ Security 체인을 거슬러 올라감 (EntryPoint 안 탐)
+  ↓ AccessLogFilter 의 finally 통과    ← status 를 200 으로 읽음
+  ↓ RequestIdFilter 의 finally 통과    ← MDC 제거됨
+  ↓ Tomcat 이 잡아서 ERROR 로그 + ERROR dispatch → GET /error
+  ↓ /error 는 permitAll 이 아니다 → anyRequest().authenticated()
+  ↓ 익명이므로 거절 → JwtAuthenticationEntryPoint → 401 봉투
+```
+
+**401 봉투는 "잘 처리돼서"가 아니라 `/error` 재요청이 우연히 인증에 걸려서 나온 것이다.** `/error`를 `permitAll`로 열어뒀다면 Whitelabel 500 페이지가 그대로 나갔을 것이다.
+
+> `UserDetailsService` 자동 생성, HS384로 조용히 바뀐 알고리즘에 이어 **세 번째 사례**다. 이번엔 200이 아니라 **401 봉투마저** 의도의 증거가 아니었다. 응답만 보고 판정하면 안 되고, 봐야 할 것은 서버 로그다.
+
+3-2를 별도 단계로 두지 않고 바로 `try-catch`를 썼다면 이 경로는 발견되지 않았다. **고치기 전에 고장난 모습을 직접 본다**는 것이 여기서 실제로 값을 했다.
+
+#### 3-3이 동시에 고친 것 (같은 요청, 같은 401 응답)
+
+| 항목 | 3-2 | 3-3 |
+|---|---|---|
+| `JWT invalid: SignatureException` | 없음 | 한 줄 |
+| ERROR 스택트레이스 | 있음 | 없음 |
+| `Securing GET /error` | 있음 | 없음 — 요청이 한 번만 처리된다 |
+| `AccessLogFilter <--` | `200` (거짓) | `401` (실제와 일치) |
+| `requestId` MDC | 뒷부분 `[system]` | 전 구간 유지 |
+
+응답은 양쪽 다 401 봉투로 동일하다. **서버 안에서 벌어지는 일만 달라졌고, 그것이 이 단계의 산출물이다.**
+
+`AccessLogFilter`의 상태값 오류와 MDC 유실은 "필터에서 예외가 나가면" 재현되는 구조적 문제이므로 아래 "확인이 필요한 것"에 남긴다.
+
+#### 밟은 것 — `if (token != null)` 가드를 지웠다가 복구했다
+
+3-3에서 `try-catch`를 넣으며 3-1의 `if (token != null)`을 **대체해 버렸다.** 결과는 헤더 없는 모든 요청이 `parseClaimsToken(null)`을 타는 것이다.
+
+```text
+jjwt 는 null/빈 문자열에 IllegalArgumentException 을 던진다
+IllegalArgumentException 은 JwtException 계층 밖이다 → catch 가 못 잡는다
+→ 3-2에서 본 그 화면이 그대로 재현된다 (스택트레이스 + /error 재처리 + 액세스 로그 200)
+```
+
+게다가 이건 드문 경로가 아니라 **가장 흔한 요청**이다. 로그인·회원가입·비로그인 사용자의 모든 요청이 여기로 들어온다.
+
+가드를 복구했다. `catch (JwtException | IllegalArgumentException e)`로 넓히는 길도 있었지만 택하지 않았다.
+
+> **토큰이 없는 것은 오류가 아니다.** `permitAll` 엔드포인트에서는 완전히 정상이고, 나머지에서는 `AuthorizationFilter`가 판정할 몫이다. 예외 처리로 표현하면 정상 흐름을 예외로 다루게 되고, 로그에 매 요청 `JWT invalid`가 쌓여 진짜 위조 토큰이 묻힌다.
+
+다만 A안으로 가도 `IllegalArgumentException`이 완전히 배제되는 것은 아니다. `resolveToken`의 `isBlank()` 가드가 막아주고 있을 뿐이고, **그 보장이 두 메서드에 걸쳐 있다.** 나중에 `resolveToken`을 손대는 사람이 깨뜨릴 수 있는 종류의 전제다.
+
+이 실수를 잡아낸 것은 3-4 회귀 표의 **"헤더 없음"** 줄이다. 원래 그걸 잡으라고 있던 줄이 실제로 잡았다.
+
+#### 검증 기록 — 3단계 (실제 요청, 2026-08-31)
+
+```text
+정상 토큰                JWT parsed: sub=19                     401  ✅
+서명 깨짐(끝 1글자 삭제)  JWT invalid: SignatureException        401  ✅
+접두사 안 자름            JWT invalid: MalformedJwtException     401  ✅
+만료                     JWT invalid: ExpiredJwtException       401  ✅
+헤더 없음                 (token: false), 파싱 로그 0건          401  ✅
+소문자 bearer             (token: false), 파싱 로그 0건          401  ✅
+POST /api/auth/login      (token: false)                        200  ✅ 회귀 없음
+
+공통  스택트레이스 0건 / Securing GET /error 0건 / AccessLogFilter 상태값이 실제 응답과 일치
+```
+
+만료 케이스는 `application.yaml`을 고치고 두 번 재기동하는 대신 **커맨드라인 오버라이드로 8093에 별도 인스턴스**를 띄워 확인했다. TTL은 발급에만 관여하고 검증 경로는 동일하다.
+
+```text
+--server.port=8093
+--jwt.access-token-expiration=1s
+--spring.devtools.livereload.enabled=false   8092 가 35729 를 쥐고 있어 충돌 방지
+--logging.file.name=<임시 경로>
+```
+
+개발 중인 8092 인스턴스와 저장소 파일을 건드리지 않는다. **설정을 고쳤다 되돌리는 것보다, 고치지 않고 덮어쓰는 쪽이 되돌릴 것을 남기지 않는다.**
+
+#### 확인 과정에서 밟은 것 — 검증 변수가 비어 있었다
+
+3-4 회귀 표 1번이 `(token: false)`로 나왔다. 코드 문제가 아니라 **PowerShell 변수 `$T`가 비어 있었다** (앱을 재기동하며 로그인을 다시 하지 않았다). 로그 두 줄의 조합이 그것을 특정했다.
+
+```text
+"Bearer $T"         → (token: false)              $T = "" → substring 결과 "" → isBlank → null
+"Bearer Bearer $T"  → MalformedJwtException       substring 결과 "Bearer " → 파싱 시도 → 실패
+```
+
+덤으로 `resolveToken`의 `isBlank()` 가드가 실제로 도는 것이 증명됐다. 그게 없었으면 빈 문자열이 파싱으로 넘어가 `IllegalArgumentException`이 났을 것이다.
+
+**요청을 보내기 전에 `$T.Length`를 먼저 본다.** 값을 출력하지 않으면서 "담겨 있는가"를 판정하는 유일한 방법이고, 없으면 코드에 없는 문제를 코드에서 찾게 된다.
+
+### 완료 — JWT 검증 필터 4단계 (DB 조회 + SecurityContext, 2026-08-31)
+
+`sub`로 사용자를 조회해 `SecurityContext`를 채운다. **여기서 인증이 실제로 성립하고, 유효한 토큰을 가진 요청이 200을 받는다.**
+
+```text
+4-1  sub → AuthUser 조회 경로 (컨텍스트는 아직 안 채움)
+4-2  SecurityContext 채우기          ← 401 이 200 으로 뒤집히는 지점
+4-3  컨트롤러가 @AuthenticationPrincipal 로 받는다
+4-4  회귀 확인 9건
+```
+
+#### 결정 3가지 (구현 전 확정)
+
+**1. `role`은 매 요청 DB에서 읽는다 (토큰 claim에 넣지 않는다)**
+
+| | A. 매 요청 조회 | B. 토큰에 role claim |
+|---|---|---|
+| 권한 회수 반영 | 즉시 | 최대 30분(TTL) 지연 |
+| 탈퇴한 사용자의 토큰 | 거절 | **통과** |
+| 요청당 쿼리 | +1 | 0 |
+
+A를 택했다. B의 이점(쿼리 0)은 지금 규모에서 체감되지 않는 반면, "권한을 회수했는데 30분간 유효하다"는 Authorization 단계에서 바로 문제가 된다. 그리고 그 지연을 메우려 TTL을 줄이면 Refresh 호출이 늘고 — Redis를 꺼내고 싶어지는 경로다. 프로젝트 결정상 갈 길이 아니다.
+
+> B가 의미를 갖는 것은 인증 서버와 리소스 서버가 분리되어 매 요청 DB 조회가 불가능할 때다. RS256을 API Gateway 단계로 미룬 것과 같은 판단 자리다.
+
+**이 결정이 실제로 사준 것은 4-4에서 증거로 나왔다** — 삭제된 계정의 유효 토큰이 401을 받는다. B였다면 TTL이 남은 동안 200이었다.
+
+**2. `Authentication` 구현체는 `UsernamePasswordAuthenticationToken`**
+
+이름이 JWT와 안 맞지만 Spring Security 생태계에서 사실상 표준 인증 토큰이다. 커스텀 토큰은 두 번째 인증 방식이 생길 때 가치가 난다.
+
+**3. 컨트롤러는 `@AuthenticationPrincipal`로 받고, Service에는 인자로 넘긴다**
+
+`SecurityContextHolder`를 Service에서 직접 읽지 않는다.
+
+```java
+projectService.update(id, request, user.id());   // 시그니처에 드러난다
+projectService.update(id, request);              // 숨는다 — 택하지 않음
+```
+
+전자는 "이 메서드는 누구의 요청인지에 따라 결과가 다르다"가 시그니처에 보인다. Ownership 검사를 빠뜨렸을 때 리뷰에서 잡히느냐가 여기서 갈린다. Service가 ThreadLocal에 의존하지 않아 단위 테스트도 인자만 넘기면 된다.
+
+#### 구조
+
+```text
+JwtAuthenticationFilter → UserService.findAuthUser() → UserMapper.findById() → User
+                                     ↓
+                          AuthUser(id, role) 로 축소
+```
+
+**필터가 Mapper를 직접 부르지 않는다.** `CLAUDE.md`의 계층 규약에서 필터는 컨트롤러보다 바깥이지 Mapper 옆이 아니고, `User`(비밀번호 해시 포함) → `AuthUser` 축소는 Service의 일이다. 회원가입/로그인의 DTO 변환을 Service가 맡은 것과 같은 자리다.
+
+`findById`는 `SELECT ID, ROLE`만 읽는다. 매 요청 도는 쿼리이므로 필요 없는 컬럼(특히 `password`)을 가져오지 않는다.
+
+#### 핵심 3줄과 그 안의 함정 2개
+
+```java
+var authorities = List.of(new SimpleGrantedAuthority("ROLE_" + authUser.role().name()));
+var authentication = new UsernamePasswordAuthenticationToken(authUser, null, authorities);
+SecurityContextHolder.getContext().setAuthentication(authentication);
+```
+
+- **3-arg 생성자여야 한다.** 2-arg(`principal, credentials`)는 `isAuthenticated = false`다 — "아직 인증 안 된, 검증해달라는 요청"을 표현하는 생성자이기 때문이다. 그대로 컨텍스트에 넣으면 **유효한 토큰인데도 401**이 나고, 증상이 3단계와 똑같아 파싱을 의심하며 시간을 쓴다
+- **`"ROLE_"` 접두사.** `hasRole("USER")`는 내부적으로 `ROLE_USER`를 찾고, `hasAuthority("USER")`는 `USER`를 그대로 찾는다. **틀려도 이번 단계에서는 증상이 없다** — 인가 판정이 "컨텍스트가 채워졌나"만 보기 때문이다. Authorization 단계에 가서 전부 403으로 드러나고, 그때는 이 세 줄을 의심하지 않는다. 넣는 곳(필터)과 쓰는 곳(SecurityConfig / `@PreAuthorize`)이 한 화면에 안 보이는 규약이라 문서에 남긴다
+- `credentials = null` — 토큰 문자열을 컨텍스트에 남기지 않는다. 컨텍스트에 담긴 것은 로그·에러 리포트로 새어 나갈 수 있다
+- `clearContext()` / `setDetails(...)`는 넣지 않는다. `STATELESS`라 정리는 `SecurityContextHolderFilter`가 하고, details는 읽는 곳이 없다
+
+#### 예외 분류가 갈린 자리
+
+`try` 범위가 DB 호출까지 넓어졌는데, 결과적으로 분류가 맞다.
+
+```text
+잘못된 토큰(파싱 실패, 숫자 아닌 sub)  → 삼킨다   → 401   인증 실패다
+DB 장애(DataAccessException)          → 안 잡힌다 → 500   서버 오류다
+```
+
+DB가 죽었을 때 401을 주면 클라이언트는 "토큰이 잘못됐나" 하며 재로그인을 시도한다. 결정 1에서 "DB가 죽으면 인증도 죽는다"를 A안의 대가로 받아들였고, **그 대가가 어떤 상태 코드로 나타나는지**가 여기서 정해졌다.
+
+`catch (JwtException | IllegalArgumentException e)`로 넓혀 `NumberFormatException`을 수용했다. 3단계에서 "토큰 없음을 예외로 다루지 않는다"며 catch 확대를 거부한 것과 충돌하지 않는다 — **숫자가 아닌 `sub`는 정상 상태가 아니라 실제로 잘못된 토큰**이고, `JWT invalid` 로그 문구도 사실에 맞다.
+
+다만 사정거리는 넓어졌다. `findAuthUser`와 그 아래 MyBatis에서 올라오는 `IllegalArgumentException`도 함께 삼켜져 서버 문제가 401로 위장될 수 있다. 변환을 `try` 앞으로 빼면 좁힐 수 있으나 `claims`를 밖으로 꺼내야 해 중첩이 는다. **지금은 현재 형태로 두고 트레이드오프만 기록한다.**
+
+#### 밟은 것 — Mapper가 `AuthUser`를 반환하게 했다가 기동 실패
+
+4-1에서 `UserMapper.findById`의 반환 타입을 `AuthUser`로 바꾸고 XML에 `resultType="AuthUser"`를 썼다. **애플리케이션이 기동하지 못했다.**
+
+```text
+Could not resolve type alias 'AuthUser'
+  Cause: ClassNotFoundException: Cannot find class: AuthUser
+  → UserMapper.xml 파싱 실패 → SqlSessionFactory 생성 실패 → 기동 중단
+```
+
+`type-aliases-package: com.jiralite.backend.domain`이 alias를 등록하는 범위인데 `AuthUser`는 `security/`에 있다. FQCN으로 풀 수도 있었지만 그러지 않았다 — **Mapper가 `security` 패키지를 의존하게 되고**(인증 방식을 바꾸면 Mapper가 따라 바뀐다), `AuthUser`는 record라 기본 생성자가 없어 MyBatis 생성자 자동 매핑에 기대야 한다. Mapper는 `User` 반환으로 되돌리고 축소는 Service가 맡았다.
+
+**이 실행의 마지막 줄이 `BUILD SUCCESSFUL`에 exit code 0이었다.** `bootRun`은 앱이 죽어도 Gradle 태스크로는 성공으로 끝난다.
+
+> 포트 충돌로 앱이 안 뜬 것을 "0건"으로 셀 뻔했던 것과 같다. **`Started BackendApplication`을 직접 확인하지 않으면 기동 실패를 성공으로 읽는다.**
+
+#### 밟은 것 — `claims.getId()`는 `sub`가 아니다
+
+조회에 `claims.getId()`를 썼다. 이것은 **`jti` 클레임**(JWT ID)이고, 우리 토큰은 `jti`를 넣지 않으므로 항상 `null`이다. 바로 윗줄에서는 `claims.getSubject()`로 로그를 찍고 있었다.
+
+이름이 짧고 그럴듯해서 눈에 걸리지 않는다 — `getId()`가 "사용자 id"로 읽히지만 JWT 스펙의 다른 필드다.
+
+#### 밟은 것 — 방어하려던 `null`이 아니었다
+
+없는 사용자를 막으려고 `if (claims.getSubject() != null)`을 넣었다. **`null`일 수 있는 것은 조회 결과다.** `sub`는 우리가 서명해 발급한 값이라 사실상 `null`이 아니고, 정작 삭제된 사용자는 그 가드를 통과해 `findAuthUser` 안에서 NPE가 난다. `NullPointerException`은 `JwtException`이 아니므로 catch를 지나가 3-2의 화면(스택트레이스 + `/error` 재처리)이 재현된다.
+
+`findAuthUser`가 `null`을 반환하고 필터가 분기하는 형태로 고쳤다. 호출자가 필터 하나뿐이라 예외보다 간단하고, **예외로 갔다면 필터가 반드시 잡아야 한다** — 필터에서 던진 예외는 `GlobalExceptionHandler`를 타지 않으므로 `UserNotFoundException`을 만들어도 404가 아니라 500이 된다 (3단계에서 확인한 성질).
+
+#### 검증 기록 — 4단계 (실제 요청, 2026-08-31)
+
+```text
+정상 토큰              200   sub=19 → userRole=USER → current user: id=19, role=USER
+헤더 없음              401   (token: false), 파싱 없음
+서명 깨짐              401   SignatureException
+만료                   401   ExpiredJwtException
+접두사 안 자름          401   MalformedJwtException
+소문자 bearer          401   (token: false), 파싱 없음
+숫자 아닌 sub          401   JWT parsed: sub=abc → NumberFormatException
+없는 사용자            401   JWT parsed: sub=20 → JWT user not found: sub=20
+POST /api/auth/login   200   회귀 없음
+
+공통  스택트레이스 0건 / Securing GET /error 0건 / 액세스 로그 상태값 일치
+```
+
+**정상 토큰에서 `Set SecurityContextHolder to anonymous SecurityContext` 줄이 사라졌다.** 1·2단계 검증 기록에 "3·4단계가 뒤집어야 할 줄"로 적어둔 그 줄이고, 여기서 뒤집혔다. 401 요청에서는 그대로 남아 있다.
+
+200이 의도한 동작인지도 본문으로 확인했다 — 빈 껍데기가 아니라 실제 프로젝트 목록이다. 이 프로젝트에서 세 번 배신당한 항목이라 상태 코드만 보고 넘기지 않았다.
+
+`current user` 줄은 `Secured GET /api/projects` **뒤**에 찍히고, 401 요청에서는 나타나지 않는다. **인증 실패가 컨트롤러 앞에서 끝난다**는 뜻이고, 그것을 보장하는 것은 `@AuthenticationPrincipal`이 아니라 `SecurityConfig`의 `anyRequest().authenticated()`다.
+
+#### 검증용 토큰을 만든 방법
+
+만료 / 숫자 아닌 `sub` 두 개는 인스턴스를 재기동하지 않고 **dev secret으로 직접 HS256 서명**해서 만들었다.
+
+```text
+header  {"alg":"HS256"}
+payload {"sub":"abc", "iat":..., "exp":...}      exp 를 과거로 두면 만료 토큰
+sig     HMAC-SHA256(secret, header.payload)      openssl dgst -sha256 -hmac
+```
+
+`application.yaml`의 TTL을 고쳤다 되돌리는 것보다 빠르고 되돌릴 것을 남기지 않는다. 다만 **이 방법은 secret을 알아야만 가능하다** — 운영 secret이 랜덤 바이트여야 하는 이유가 여기 있다 (아래 "확인이 필요한 것" 참조).
+
+"없는 사용자"는 일회용 계정(`tmp4to4`)을 만들어 로그인한 뒤 그 행만 삭제하고 같은 토큰을 재사용했다. **Phase 2-A의 "탈퇴한 사용자의 살아있는 토큰" 시나리오와 같으며, 이미 막혀 있음이 확인됐다.**
+
+#### 아직 안 된 것 (혼동하지 않기 위해 기록)
+
+```text
+됨      인증 — 이 요청이 누구인지 안다
+안 됨   인가 — role 에 따라 다르게 막는 것        Authorization 단계
+안 됨   Ownership — 남의 프로젝트를 못 보게 하는 것  Phase 2-A
+```
+
+지금은 `USER` 토큰만 있으면 **다른 사람의 프로젝트도 전부 보인다.** `authorities`에 `ROLE_USER`를 넣어뒀지만 읽는 곳이 아직 없고, `projects`에 `owner_id`가 없어 구분할 방법 자체가 없다.
+
+### 완료 — Authorization (Role 기반 접근 제어, 2026-09-01)
+
+`role`에 따라 요청을 다르게 막는다. **여기서 401과 403이 갈라진다.**
+
+```text
+1  ADMIN 전용 엔드포인트 1개 (GET /api/admin/users)
+2  SecurityConfig 에 hasRole("ADMIN")        ← 200 이 403 으로 뒤집히는 지점
+3  AccessDeniedHandler 로 403 응답 형식 통일  ← 403 이 401 로 덮이던 것을 막는다
+4  회귀 확인 7건
+```
+
+#### ADMIN 계정을 만든 방법 (마이그레이션에 없으므로 여기 기록한다)
+
+```text
+login_id = admin   (id = 21)
+```
+
+가입 API로 만든 뒤 `UPDATE users SET role = 'ADMIN' WHERE login_id = 'admin'`으로 승격했다. 마이그레이션(`V4`)으로 seed하지 않았다 — **검증용 계정 하나 때문에 고정 비밀번호가 배포에 실려 나가고, 나중에 그 행을 지우는 마이그레이션이 또 필요해진다.** 대신 수동 조작은 흔적이 안 남으므로 이 문서가 유일한 기록이다.
+
+회원가입은 여전히 `UserRole.USER`를 고정으로 넣는다. **가입으로 관리자가 될 수 없다**는 것은 지킬 규칙이지 고칠 제약이 아니다.
+
+#### 결정 — 인가 규칙은 SecurityConfig 한 곳에 쓴다
+
+```java
+.requestMatchers(HttpMethod.GET, "/api/admin/**").hasRole("ADMIN")
+.anyRequest().authenticated()
+```
+
+`@PreAuthorize`(메서드 보안)를 도입하지 않았다. 지금 규칙은 **URL 경로로 갈리므로** 경로 매처가 정확히 그 모양이고, 한 화면에서 전체 정책이 보인다. 로드맵 §Phase 2-A의 "Controller에 권한 검사를 흩뿌리지 않는다"와 같은 자리다. 메서드 보안은 같은 컨트롤러 안에서 대상별로 권한이 갈릴 때 값이 나며, 그 판단은 Ownership에서 한다.
+
+`anyRequest()` **앞에** 두어야 한다. `authorizeHttpRequests`는 첫 매칭에서 끝난다.
+
+관리자 API를 `AuthController`에 붙이지 않고 `AdminUserController`(`/api/admin`)로 가른 이유도 이것이다 — **URL이 곧 정책 단위**가 되어야 위 한 줄이 성립한다.
+
+#### 결정 — Service 메서드 이름에 권한을 섞지 않는다
+
+`UserService.findAll()`이다. `findAdmin()`으로 썼다가 되돌렸다 — 반환하는 것은 전체 사용자이지 관리자 목록이 아니고, **"누가 부를 수 있는가"는 메서드 이름이 아니라 `SecurityConfig`가 표현한다.** 이름에 권한을 담으면 정책이 두 군데로 갈라지고, 나중에 진짜 "ADMIN인 사용자 조회"가 필요할 때 이름이 이미 점유되어 있다.
+
+`UserResponse`도 `SignupResponse`를 재사용하지 않고 새로 만들었다. 필드가 지금 우연히 같을 뿐이고, 공유하면 **관리자 화면의 요구가 가입 응답을 끌고 간다.** SQL(`SELECT`)과 DTO 양쪽에서 `password`를 뺐다 — 가져오지 않은 값은 샐 수 없다.
+
+#### 밟은 것 — 403을 뚫으려고 `permitAll()`을 넣었다
+
+`hasRole("ADMIN")` 자리에 처음 넣은 것은 `permitAll()`이었다. **그 한 줄로 전체 사용자 목록이 무인증 공개가 됐다** — 프로젝트에서 가장 열린 엔드포인트가 관리자 API였다.
+
+`permitAll()`은 "인증을 건너뛴다"이지 "인증을 편하게 한다"가 아니다. 막혀서 나온 401이 정답이었고, 검증하려던 것이 바로 그것이었다.
+
+#### 밟은 것 — 기본 `AccessDeniedHandlerImpl`이 403을 401로 덮었다
+
+`hasRole`을 걸고 USER 토큰으로 호출하니 **403이 아니라 401**이 왔다. 인가 설정을 의심할 자리인데, 로그를 보면 403은 정상적으로 나왔다가 덮인 것이었다.
+
+```text
+AccessDeniedHandlerImpl - Responding with 403 status code   인가 판정 정상
+AccessLogFilter         - <-- GET /api/admin/users 403      여기까지 403
+FilterChainProxy        - Securing GET /error               컨테이너가 재디스패치
+AnonymousAuthentication - Set ... anonymous                 /error 에는 헤더가 없다
+JwtAuthenticationEntryPoint - Unauthorized: GET /error      401 로 덮어씀
+```
+
+기본 핸들러가 `response.sendError(403)`을 부르기 때문이다. `sendError`는 본문을 쓰지 않으므로 서블릿 컨테이너가 `/error`로 ERROR 디스패치를 돌리고, 그 요청에는 `Authorization` 헤더가 없어 `anyRequest().authenticated()`에 걸린다.
+
+**실무에서 가장 나쁜 조합이다** — 프론트는 401을 보고 "만료됐구나" 하며 refresh 후 재시도하고, 다시 401을 받는다. 정작 원인인 "권한 없음"은 응답 어디에도 없다.
+
+`JwtAccessDeniedHandler`를 만들어 `setStatus` + 본문 직접 쓰기로 고쳤다. **본문을 쓰면 응답이 커밋되어 `/error` 디스패치가 일어나지 않는다.** `JwtAuthenticationEntryPoint`가 401에서 이미 피해 간 방식이고, 403 쪽에 그 대응물이 없었을 뿐이다. 두 핸들러는 `exceptionHandling` **같은 블록**에 등록한다 — `.exceptionHandling(...)`을 두 번 부르면 앞 설정을 덮는다.
+
+`error.code`는 `"ACCESS_DENIED"`(Spring 예외 이름)가 아니라 `"FORBIDDEN"`으로 정했다. 나머지 `ErrorResponse` 코드가 프레임워크가 아니라 도메인/HTTP 언어로 쓰여 있다.
+
+> `Securing GET /error` 3건이 로그에 다시 나타났다. 4단계 검증에서 **0건**을 확인 항목으로 못박아둔 지표이고, 인가를 붙이면서 재발한 것을 그 지표가 잡았다.
+
+#### 밟은 것 — Mapper XML 오타는 기동을 통과한다
+
+`CREATED_AT`을 `CREATE_DT` → `CREATE_AT` → `CREATEE_AT`로 세 번 틀렸다. **세 번 모두 컴파일되고 앱도 정상 기동했다.** MyBatis XML은 SQL 문자열이라 Java 컴파일러가 보지 않고, `AuthUser` alias 때(XML 파싱 실패 → 기동 중단)와 달리 **그 요청을 실제로 보내야만** `BadSqlGrammarException`으로 드러난다.
+
+Mapper 변경은 "떴으니 됐다"가 성립하지 않는다. 그리고 컬럼명은 기억이 아니라 `V2__add_users.sql`에서 가져온다.
+
+#### 검증 기록 — Authorization (실제 요청, 2026-09-01)
+
+```text
+ADMIN 토큰   GET /api/admin/users    200   사용자 20명, role=ADMIN 1행(id=21)
+USER 토큰    GET /api/admin/users    403   FORBIDDEN / 권한이 없습니다.
+헤더 없음    GET /api/admin/users    401   UNAUTHORIZED
+만료 토큰    GET /api/admin/users    401   ExpiredJwtException
+서명 깨짐    GET /api/admin/users    401   인증이 인가보다 먼저다
+USER 토큰    GET /api/projects       200   회귀 없음
+자격증명 오류 POST /api/auth/login    401   INVALID_CREDENTIALS (permitAll 회귀 없음)
+
+공통  Securing GET /error 0건 / 스택트레이스 0건 / 액세스 로그 상태값 일치
+본문  password 문자열 0건 / createdAt null 0건
+로그  403 → JwtAccessDeniedHandler "Forbidden"
+      401 → JwtAuthenticationEntryPoint "Unauthorized"
+```
+
+401과 403이 **다른 코드 · 다른 로그 · 다른 핸들러**로 갈린다. 프론트가 "재로그인"과 "권한 없음"을 구분할 수 있고, 로그만 보고도 어느 쪽이었는지 안다.
+
+**필터의 `"ROLE_" + role`이 여기서 처음 검증됐다.** 4단계에서 넣어두고 읽는 곳이 없어 틀려도 증상이 없던 줄이며, ADMIN 200이 그 짝이 맞음을 증명한다.
+
+검증 토큰은 4단계와 같이 **dev secret으로 직접 HS256 서명**해 만들었다(비밀번호 불필요).
+
+#### 로드맵 §Phase 2 검증 항목 충족 현황
+
+```text
+인증되지 않은 요청 → 401              ✅
+인증됐지만 권한 없음 → 403            ✅  이번에
+ADMIN → 관리자 기능 접근 가능          ✅  이번에
+다른 사용자의 Project 접근 → 실패      ❌  Phase 2-A (projects.owner_id 없음)
+```
+
+#### 아직 안 된 것
+
+`GET /api/admin/**`만 `hasRole`이 걸려 있다. 관리자 전용 쓰기 API가 생기면 매처를 다시 판단한다. 그리고 **USER 토큰이면 여전히 남의 프로젝트가 전부 보인다** — Ownership은 Phase 2-A다.
+
+### 확정 — Refresh Token 설계 (구현 전, 2026-08-21)
+
+**구현은 Authorization 이후다.** 위 "남은 작업" 참조. 여기서는 결정만 고정한다. Access Token 때 설계를 먼저 확정해두니 구현 중에 흔들리지 않았고, 같은 방식을 따른다.
+
+- **DB에 저장한다 (Stateful).** 저장하지 않고 서명된 JWT를 refresh로 쓰면 테이블은 없어도 되지만 **로그아웃이 불가능하고 탈취 시 만료까지 손쓸 수 없다**
+    - 같은 판단을 이미 한 번 했다 — `role`을 토큰에 넣지 않고 매 요청 DB를 조회하기로 한 것, 근거가 "토큰 무효화 문제를 애초에 만들지 않는다"였다. 저장하지 않는 refresh는 그 문제를 다시 만든다
+    - Access Token은 수명이 30분이라 못 죽여도 감당되지만, refresh는 수명이 길다. **같은 무상태성이라도 수명에 따라 대가가 다르다**
+- **토큰은 JWT가 아니라 `SecureRandom` 256비트 불투명(opaque) 문자열.** Access Token이 JWT인 이유는 서버가 DB 없이 검증하기 위해서인데, refresh는 어차피 DB를 본다. JWT일 이유가 사라진다
+    - JWT로 만들면 "payload에 뭘 담지"라는 고민이 생기는데 담을 게 없다. **의미 없는 값이라는 것이 이 토큰의 성질**이고 형태가 그걸 드러내는 편이 낫다
+- **DB에는 원문이 아니라 SHA-256 해시를 저장한다.** 원문 저장은 DB 유출 = 전 사용자 세션 탈취다 (비밀번호를 해시로 저장하는 것과 같은 논리)
+    - **BCrypt를 쓸 수 없다.** 비밀번호는 `loginId`로 행을 먼저 찾은 뒤 대조하므로 랜덤 salt가 문제되지 않지만, refresh는 쿠키의 토큰 값 하나로 **행을 찾아야 한다.** BCrypt는 같은 입력도 매번 해시가 달라 `WHERE`에 쓸 수 없고, 전부 꺼내 `matches()`를 돌리면 전체 스캔이 된다. SHA-256은 결정적이라 UNIQUE 인덱스로 쓸 수 있다
+    - **"SHA-256은 비밀번호에 쓰면 안 된다"와 모순되지 않는다. 차이는 알고리즘이 아니라 입력값의 엔트로피다.** 비밀번호는 사람이 만들어 추측 가능하므로 일부러 느린 해시로 무차별 대입을 비싸게 만든다. refresh는 `SecureRandom` 256비트라 추측 대상이 아니고, 갱신마다 BCrypt에 ~60ms를 쓰는 것은 낭비다
+- **회전(Rotation) + 재사용 탐지를 함께 구현한다.** 갱신 시 새 refresh를 발급하고 기존 것을 무효화하며, 이미 사용된 refresh가 다시 오면 탈취로 보고 해당 사용자의 토큰을 일괄 무효화한다
+    - **회전만 하고 탐지를 안 하면 상태가 이상해진다** — 탈취자가 먼저 갱신하면 정당한 사용자가 조용히 튕기고, 사용자는 다시 로그인하고, 탈취는 계속되며, 서버는 그 사건을 본 적이 없다. 둘은 세트다
+    - 탐지 방식은 **`family_id`** (로그인 1회 = 1 family). 사고 시 family 전체를 무효화하면 되므로 `replaced_by` 체인을 거슬러 오를 필요가 없다
+    - "회전 없이 만료까지 재사용"으로 시작해 나중에 붙이는 길은 택하지 않았다. 스키마와 흐름을 다시 짜야 하고, 이건 미래 대비용 추상화가 아니라 **이 기능의 본체**다
+- **로그아웃을 함께 구현한다.** 저장하기로 한 이상 거의 공짜로 따라온다 — 저장된 refresh 무효화 + 쿠키 삭제(`Max-Age=0`)
+    - **이미 발급된 Access Token은 최대 30분간 살아있다.** 무상태 검증의 대가이며 없앨 수 없다. 다만 `role`을 매 요청 DB에서 읽으므로 계정 삭제/권한 강등은 즉시 반영된다
+- **쿠키 속성** — `HttpOnly` 필수(JS가 읽으면 쿠키에 담은 의미가 없다), `Path=/api/auth/refresh`로 스코프 축소, `Max-Age`는 refresh 만료와 일치
+    - `Secure`는 운영 필수지만 개발 `localhost`는 http라 켜면 쿠키가 붙지 않는다. **환경별 분리가 필요하며, Swagger 노출 / `UserMapper` 로그 레벨 / `JWT_SECRET`과 같은 프로파일 묶음**이다
+    - **CORS와 SameSite는 다른 기준으로 판단한다** — `localhost:5173`과 `localhost:8092`는 CORS 기준으로는 다른 Origin(포트가 다르다)이지만 SameSite는 포트를 보지 않으므로 **같은 Site**다. 개발에서 `SameSite=Lax`로 동작하는 이유가 이것이다. 모르면 원인을 못 찾는다
+- **`WebConfig`에 `allowCredentials(true)`가 필요하다.** 없으면 브라우저가 쿠키를 싣지 않는다. 프론트는 `withCredentials: true`
+    - **`allowCredentials(true)`와 `allowedOrigins("*")`는 공존할 수 없다** (스프링이 기동 시 예외). 현재 Origin이 명시돼 있어 문제없지만, 나중에 누가 `*`로 바꾸면 그때 터진다
+- **CSRF — 쿠키를 택한 대가.** 브라우저가 쿠키를 자동으로 붙이므로 공격자 사이트가 `POST /api/auth/refresh`를 유발할 수 있다
+    - refresh 자체는 피해가 제한적이다. **새 Access Token은 응답 body로 나가고 CORS가 다른 Origin의 응답 읽기를 막는다.** 공격자가 할 수 있는 건 강제 회전 정도다
+    - **로그아웃은 다르다.** CSRF로 호출되면 강제 로그아웃이라는 실제 피해가 있다. `SameSite` + `Path`로 어디까지 막히고 무엇이 남는지 구현 시점에 정리한다
+- **만료된 행 정리(스케줄러)는 범위 밖.** TODO
+- **프론트의 동시 갱신 문제는 인지하되 이번 범위 밖.** 여러 요청이 동시에 401을 받으면 refresh를 동시에 여러 번 호출하고, 회전 때문에 서로를 무효화한다. 프론트에서 refresh 호출을 하나로 묶어야 한다 (Part B)
+
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 
 로그인 1단계 검증 중 발견했다. **회원가입에서 비밀번호 검증에 실패하면 사용자가 보낸 평문이 그대로 로그에 남았다.**
@@ -634,13 +1448,15 @@ springdoc-openapi-starter-webmvc-ui:2.8.13
 - **`AccessLogFilter`가 swagger 요청을 제외한다.** 페이지 한 번에 정적 리소스를 십수 건 요청하므로, 그대로 두면 액세스 로그에서 실제 API 요청이 묻힌다
 - **`@Schema(example)`이 필요하다.** example이 없으면 Swagger UI가 `pattern` 정규식을 역으로 실행해(RandExp) 무작위 문자열을 생성한다. `^[^A-Z]*$`처럼 부정 문자 클래스면 읽을 수 없는 예시가 나온다
 - **운영 노출 여부는 프로파일 도입 시점에 정리한다.** 지금은 무조건 켜져 있다. `UserMapper` 로그 레벨과 같은 항목이며, Docker/CI(Phase 4~5)에서 프로파일을 나눌 때 `springdoc.api-docs.enabled: false`를 함께 옮긴다
+    - **2026-08-21 추가 — 끌 곳이 두 군데가 된다.** Spring Security에서 `/swagger-ui/**`, `/api-docs/**`를 `permitAll`로 열기로 했으므로, 운영에서는 springdoc 설정과 Security 경로 허용을 **함께** 닫아야 한다. 한쪽만 닫으면 스펙은 막혔는데 경로는 열려 있거나 그 반대가 된다
 
 ### Phase 1에서 미룬 항목 중 이 Phase에서 처리할 것
 
 - `GlobalExceptionHandler`에 Unauthorized(401) / Forbidden(403) 추가
     - Spring Security의 인증/인가 실패는 필터 단계에서 발생해 `@RestControllerAdvice`를 타지 않는다. `AuthenticationEntryPoint` / `AccessDeniedHandler`로 `{success, data, error}` 봉투를 맞추는 설계가 필요하다
-- `RequestIdFilter`의 `@Order`가 Spring Security 기본값(-100)보다 앞이라는 전제를 실제 401 응답으로 검증한다 (Phase 1에서 미리 대비해 둔 항목)
-- `AccessLogFilter`가 로그인 요청의 body / query string을 남기지 않는다는 전제를 실제 로그로 검증한다
+    - **401은 완료 (2026-08-26)** — `JwtAuthenticationEntryPoint`. 403(`AccessDeniedHandler`)은 결정대로 Authorization 단계에서 다룬다
+- ~~`RequestIdFilter`의 `@Order`가 Spring Security 기본값(-100)보다 앞이라는 전제를 실제 401 응답으로 검증한다~~ — **완료 (2026-08-26).** 401 응답 헤더에 `X-Request-Id`가 붙는 것을 확인했다 (아래 "완료 — Spring Security 설정" 참조)
+- ~~`AccessLogFilter`가 로그인 요청의 body / query string을 남기지 않는다는 전제를 실제 로그로 검증한다~~ — **완료 (2026-08-21).** 로그인 응답의 Access Token까지 포함해 확인했다. 필터에 body를 읽는 경로 자체가 없다 (위 "완료 — 로그인 2단계" 참조)
 
 ## Phase 1 완료 기록 (Backend 기반)
 
@@ -717,6 +1533,10 @@ Phase 1의 예외 처리 대상 중 Unauthorized / Forbidden은 Phase 2에서, C
 
 ## 확인이 필요한 것
 
+- **운영 `JWT_SECRET`은 랜덤 바이트여야 한다.** 현재 개발용 secret은 읽을 수 있는 영어 문구이고, `@Size(min = 32)`는 길이만 보므로 이것을 통과시킨다 (위 "완료 — 로그인 2단계" 참조).
+    - 랜덤 바이트를 환경변수로 전달하려면 보통 base64로 인코딩한다. 그런데 지금 `JwtTokenProvider`는 `secret.getBytes(UTF_8)`이라 **base64 문자열을 디코딩하지 않고 문자 그대로 취급**한다. 동작은 하지만 "64바이트 랜덤 키"를 넣었다고 생각한 것과 실제 키가 달라진다. 운영 키를 도입하는 시점에 인코딩 규약을 정해야 한다
+    - Swagger 운영 노출 / `UserMapper` 로그 레벨과 같은 묶음이다. Docker/CI(Phase 4~5)에서 프로파일을 나눌 때 함께 정리한다
+
 - **`GlobalExceptionHandler`의 NotFound 로그 문구에 접두사가 두 번 찍힌다.** 예외 메시지에 이미 접두사가 들어 있다.
 
     ```text
@@ -729,6 +1549,12 @@ Phase 1의 예외 처리 대상 중 Unauthorized / Forbidden은 Phase 2에서, C
 - **프로젝트 삭제가 500을 낼 수 있다.** `tasks.project_id`에 `ON DELETE`가 지정돼 있지 않아, 소속 Task가 있는 프로젝트를 삭제하면 FK 제약 위반이 난다. `DataIntegrityViolationException` 핸들러가 없어 catch-all로 떨어져 500이 된다. 사용자 입력이 만든 예상 가능한 실패가 서버 오류로 나가는 셈이다. 아래 "해소된 항목"의 TOCTOU와 같은 계열이며, Conflict 매핑을 설계할 때 함께 다룬다.
 
 - `@AssertTrue` 교차 검증의 오류 `field`가 메서드명에서 유래한 `endDateAfterStartDate`로 나간다. 실제 입력 필드명(`endDate`)과 달라 화면에서 입력창을 특정할 수 없다. UX 단계(Part B / Phase F5)에서 프론트 매핑을 두거나 클래스 레벨 커스텀 제약으로 `field`를 직접 지정해야 한다.
+
+- **`AccessLogFilter`가 필터에서 예외가 나가면 실제와 다른 상태 코드를 남긴다.** `finally`에서 `response.getStatus()`를 읽는 시점에 예외가 통과 중이라 상태가 아직 200이다. 클라이언트는 401(또는 500)을 받았는데 액세스 로그에는 `<-- GET /api/projects 200`이 남는다. 3단계에서 예외를 삼키며 JWT 경로에서는 사라졌지만, **다른 필터에서 예외가 나가면 그대로 재현된다.** Observability 단계에서 이 로그로 에러율을 집계하면 그대로 틀린다. (위 "완료 — JWT 검증 필터 3단계" 참조)
+
+- **ERROR dispatch 구간에서 `requestId` MDC가 유실된다.** 필터에서 예외가 나가면 `RequestIdFilter`의 `finally`가 Tomcat의 ERROR dispatch보다 먼저 돌아 MDC를 지운다. 그 결과 스택트레이스와 `/error` 처리 로그가 전부 `[system]`으로 남는다. 응답 헤더의 `X-Request-Id`를 들고 온 문의를 추적할 때 **정작 원인인 스택트레이스가 검색에 안 잡힌다.** 위 `AccessLogFilter` 건과 같은 뿌리(필터 예외 → ERROR dispatch)이므로 함께 다룬다.
+
+- **파일 로그에는 `requestId`가 찍히지 않는다.** `logging.pattern.console`만 설정돼 있고 `logging.pattern.file`이 없어 파일은 Spring 기본 패턴을 쓴다. 콘솔로만 보는 동안은 드러나지 않다가 파일 로그로 디버깅할 때 걸린다. Structured Logging을 정리하는 시점에 두 패턴을 같이 정의한다.
 
 ## 해소된 항목
 

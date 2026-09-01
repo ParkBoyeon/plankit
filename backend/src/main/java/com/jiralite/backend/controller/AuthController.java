@@ -32,11 +32,11 @@ public class AuthController {
 
     @Operation(
             summary = "로그인",
-            description = "로그인 ID와 비밀번호를 검증한다."
+            description = "로그인 ID와 비밀번호를 검증하고 Access Token을 발급한다."
     )
     @PostMapping("/login")
-    public ApiResponse<Void> login(@RequestBody @Valid LoginRequest loginRequest) {
-        userService.login(loginRequest);
-        return ApiResponse.success(null);
+    public ApiResponse<LoginResponse> login(@RequestBody @Valid LoginRequest loginRequest) {
+        LoginResponse loginResponse = userService.login(loginRequest);
+        return ApiResponse.success(loginResponse);
     }
 }

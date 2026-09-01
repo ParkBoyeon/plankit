@@ -392,7 +392,10 @@ Controller에서 `ResponseStatusException`을 직접 발생시키지 않는다.
 
 ### CORS
 
-Frontend 개발 환경에서 필요한 CORS는 `config/WebConfig.java`에서 관리한다.
+Frontend 개발 환경에서 필요한 CORS는 `config/SecurityConfig.java`의 `CorsConfigurationSource` 빈 하나로 관리한다.
+
+Security 필터가 DispatcherServlet보다 바깥이므로 MVC 레벨(`WebMvcConfigurer.addCorsMappings`)의 CORS 설정은 사용하지 않는다.
+설정이 두 벌로 갈라지지 않도록 CORS의 Source of Truth는 위 빈 하나로 유지한다.
 
 ### CRUD pattern
 

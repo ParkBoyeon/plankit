@@ -3,16 +3,20 @@ package com.jiralite.backend.controller;
 import com.jiralite.backend.dto.ApiResponse;
 import com.jiralite.backend.dto.ProjectRequest;
 import com.jiralite.backend.dto.ProjectResponse;
+import com.jiralite.backend.security.AuthUser;
 import com.jiralite.backend.service.ProjectService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+@Slf4j
 @RestController
 @RequestMapping("/api/projects")
 @RequiredArgsConstructor
@@ -25,7 +29,8 @@ public class ProjectController {
             description = "전체 프로젝트를 반환한다. 아직 정렬과 Pagination이 없다."
     )
     @GetMapping
-    public ApiResponse<List<ProjectResponse>> findAll() {
+    public ApiResponse<List<ProjectResponse>> findAll(@AuthenticationPrincipal AuthUser user) {
+        log.debug("current user: id={}, role={}", user.id(), user.role());
         return ApiResponse.success(projectService.findAll());
     }
 

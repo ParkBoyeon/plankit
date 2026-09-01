@@ -37,7 +37,11 @@ logging:
     root: INFO
     com.jiralite.backend: DEBUG
     com.jiralite.backend.mapper.UserMapper: INFO
+    org.springframework.security.web: DEBUG
     org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver: ERROR
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%X{requestId:-system}] [%thread] %-5level %logger{36} - %msg%n"
 
+jwt:
+  secret: ${JWT_SECRET:jira-lite-local-dev-secret-key-do-not-use-in-production}
+  access-token-expiration: 30m

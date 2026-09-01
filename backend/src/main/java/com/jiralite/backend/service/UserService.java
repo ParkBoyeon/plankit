@@ -3,20 +3,27 @@ package com.jiralite.backend.service;
 import com.jiralite.backend.domain.User;
 import com.jiralite.backend.domain.UserRole;
 import com.jiralite.backend.dto.LoginRequest;
+import com.jiralite.backend.dto.LoginResponse;
 import com.jiralite.backend.dto.SignupRequest;
 import com.jiralite.backend.dto.SignupResponse;
+import com.jiralite.backend.dto.UserResponse;
 import com.jiralite.backend.exception.InvalidCredentialsException;
 import com.jiralite.backend.exception.LoginIdAlreadyExistsException;
 import com.jiralite.backend.mapper.UserMapper;
+import com.jiralite.backend.security.AuthUser;
+import com.jiralite.backend.security.JwtTokenProvider;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
 public class UserService {
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
+    private final JwtTokenProvider jwtTokenProvider;
 
     // 아이디 정규화
     private String normalizeLoginId(String loginId) {
@@ -39,7 +46,7 @@ public class UserService {
     }
 
     // 아이디 패스워드 검증
-    private void validateCredentials(String loginId, String password) {
+    private User validateCredentials(String loginId, String password) {
         User user = userMapper.findByLoginId(loginId);
 
         if(user == null) {
@@ -49,6 +56,22 @@ public class UserService {
         if(!passwordEncoder.matches(password, user.getPassword())) {
             throw new InvalidCredentialsException(loginId);
         }
+
+        return user;
+    }
+
+    public AuthUser findAuthUser(Long id) {
+
+        User user = userMapper.findById(id);
+
+        if (user == null) {
+            return null;
+        }
+
+        return new AuthUser(
+                user.getId(),
+                user.getRole()
+        );
 
     }
 
@@ -84,9 +107,17 @@ public class UserService {
      * @param loginRequest
      * @return
      */
-    public void login(LoginRequest loginRequest) {
+    public LoginResponse login(LoginRequest loginRequest) {
         String loginId = normalizeLoginId(loginRequest.getLoginId());
-        validateCredentials(loginId, loginRequest.getPassword());
+        User user = validateCredentials(loginId, loginRequest.getPassword());
+
+        return LoginResponse.of(jwtTokenProvider.createAccessToken(user.getId()));
+    }
+
+    public List<UserResponse> findAll() {
+        return userMapper.findAll().stream()
+                .map(UserResponse::from)
+                .toList();
     }
 
 

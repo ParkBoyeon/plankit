@@ -3,6 +3,8 @@ package com.jiralite.backend.mapper;
 import com.jiralite.backend.domain.User;
 import org.apache.ibatis.annotations.Mapper;
 
+import java.util.List;
+
 
 @Mapper
 public interface UserMapper {
@@ -16,6 +18,10 @@ public interface UserMapper {
     boolean existsByLoginId(String loginId);
 
     User findByLoginId(String loginId);
+
+    User findById(Long id);
+
+    List<User> findAll();
 
 
 }

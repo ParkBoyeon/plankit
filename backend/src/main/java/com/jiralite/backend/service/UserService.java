@@ -6,6 +6,7 @@ import com.jiralite.backend.dto.LoginRequest;
 import com.jiralite.backend.dto.LoginResponse;
 import com.jiralite.backend.dto.SignupRequest;
 import com.jiralite.backend.dto.SignupResponse;
+import com.jiralite.backend.dto.UserResponse;
 import com.jiralite.backend.exception.InvalidCredentialsException;
 import com.jiralite.backend.exception.LoginIdAlreadyExistsException;
 import com.jiralite.backend.mapper.UserMapper;
@@ -14,6 +15,8 @@ import com.jiralite.backend.security.JwtTokenProvider;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -109,6 +112,12 @@ public class UserService {
         User user = validateCredentials(loginId, loginRequest.getPassword());
 
         return LoginResponse.of(jwtTokenProvider.createAccessToken(user.getId()));
+    }
+
+    public List<UserResponse> findAll() {
+        return userMapper.findAll().stream()
+                .map(UserResponse::from)
+                .toList();
     }
 
 

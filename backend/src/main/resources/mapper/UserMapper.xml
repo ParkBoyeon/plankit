@@ -33,4 +33,10 @@
         WHERE ID = #{id}
     </select>
 
+    <select id="findAll" resultType="User">
+        SELECT ID, LOGIN_ID, EMAIL, NAME, ROLE, CREATED_AT
+        FROM USERS
+        ORDER BY ID
+    </select>
+
 </mapper>

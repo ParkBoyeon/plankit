@@ -57,7 +57,7 @@ Authentication (인증)                    ✅ 완료 (JWT 검증 필터 4단계
   ↓
 Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검증 완료)
   ↓
-Refresh Token (HttpOnly Cookie) + 로그아웃
+Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (1단계 V4 Migration 완료)
   ↓
 [Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
@@ -1373,6 +1373,91 @@ ADMIN → 관리자 기능 접근 가능          ✅  이번에
     - **로그아웃은 다르다.** CSRF로 호출되면 강제 로그아웃이라는 실제 피해가 있다. `SameSite` + `Path`로 어디까지 막히고 무엇이 남는지 구현 시점에 정리한다
 - **만료된 행 정리(스케줄러)는 범위 밖.** TODO
 - **프론트의 동시 갱신 문제는 인지하되 이번 범위 밖.** 여러 요청이 동시에 401을 받으면 refresh를 동시에 여러 번 호출하고, 회전 때문에 서로를 무효화한다. 프론트에서 refresh 호출을 하나로 묶어야 한다 (Part B)
+
+### 완료 — Refresh Token 1단계 (V4 Migration, 2026-09-01)
+
+위 설계를 스키마로 고정한다. **이 단계에서 Java 코드는 한 줄도 쓰지 않는다.**
+
+```text
+1  V4 Migration — refresh_tokens 테이블 + TTL 설정 키    ✅ 완료
+     ↓
+2  로그인이 refresh 를 발급하고 쿠키로 내린다             ← 갱신은 아직 없음
+     ↓
+3  POST /api/auth/refresh — 검증 → 새 Access + 회전       ← "만료 → 401 → 갱신 → 재시도"가 성립하는 지점
+     ↓
+4  재사용 탐지 (family 일괄 무효화)
+     ↓
+5  로그아웃 (무효화 + 쿠키 삭제)
+```
+
+2단계를 먼저 끝내는 이유는 Access Token 때 로그인을 1·2단계로 쪼갠 것과 같다 — **쿠키가 브라우저에 붙는 것을 확인하기 전에는 3단계가 항상 401이고, 원인이 갱신 로직인지 쿠키 속성인지 구분할 수 없다.**
+
+#### 스키마
+
+```text
+refresh_tokens
+  id           BIGSERIAL PK
+  user_id      BIGINT NOT NULL  → users(id) ON DELETE CASCADE
+  token_hash   CHAR(64) NOT NULL UNIQUE      SHA-256 hex
+  family_id    UUID NOT NULL                 로그인 1회 = 1 family
+  expires_at   TIMESTAMP NOT NULL
+  used_at      TIMESTAMP                     정상 회전으로 소진됨
+  revoked_at   TIMESTAMP                     재사용 탐지 / 로그아웃으로 무효화됨
+  created_at   TIMESTAMP NOT NULL DEFAULT NOW()
+```
+
+`token_hash`가 UNIQUE 인덱스인 것이 설계의 SHA-256 결정을 그대로 드러낸다 — **쿠키 값 하나로 행을 찾아야 하므로** 결정적 해시가 필요했다. BCrypt였다면 이 `WHERE`가 성립하지 않는다.
+
+#### 결정 — `used_at` 과 `revoked_at` 을 나눈다
+
+무효화를 행 삭제로 표현하지 않는다. **삭제하면 4단계를 만들 수 없다** — 이미 쓴 토큰이 다시 왔을 때 "쓴 적 있는 토큰"과 "존재한 적 없는 토큰"이 둘 다 "행 없음"이 되어 구분되지 않는다. 전자는 탈취 신호이고 후자는 쓰레기 값인데 대응이 다르다.
+
+두 컬럼으로 나눈 이유는 **폐기 사유가 두 가지**이고 각각 다른 단계에서 읽히기 때문이다.
+
+```text
+used_at      3단계가 쓰고  →  4단계가 읽는다 (재사용 탐지)
+revoked_at   4·5단계가 쓰고 →  3단계가 읽는다 (무효화된 토큰 거절)
+```
+
+하나로 합치면 "정상적으로 소진된 것인가, 사고로 죽은 것인가"를 사후 조사에서 답할 수 없다. 재사용 탐지를 만드는 이유의 절반이 그 답을 갖는 것이다.
+
+살아있는 토큰의 정의는 이후 모든 쿼리의 기준이 된다.
+
+```sql
+used_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()
+```
+
+#### 결정 — 시각 컬럼은 `TIMESTAMP` (타임존 없음), 대신 만료 판단은 SQL 에서만
+
+처음 `TIMESTAMPTZ`로 작성했다. 의미상으로는 그쪽이 정확하다 — `expires_at`은 "이 절대 시각 이후로 무효"이고, `TIMESTAMP`는 타임존이 없어 서버 시간대가 바뀌면 같은 값이 다른 순간을 가리킨다.
+
+그럼에도 `TIMESTAMP`로 통일했다. 기존 세 테이블(`projects` / `tasks` / `users`)의 `created_at`이 모두 `timestamp without time zone`이고, 도메인 필드가 전부 `LocalDateTime`이다. **`timestamptz` 컬럼을 `LocalDateTime`으로 읽으면 드라이버가 JVM 기본 시간대로 변환하므로, 타입만 바꾸고 도메인을 그대로 두면 `TIMESTAMPTZ`의 이점이 그 지점에서 잘린다.** 이점을 살리려면 도메인을 `OffsetDateTime`으로 옮겨야 하는데, 이 테이블 하나 때문에 할 일은 아니다.
+
+**대가는 규칙으로 막는다 — 만료 비교를 Java 가 아니라 SQL 의 `NOW()` 로만 한다.** 양쪽이 모두 DB 기준이 되어 타임존 변환이 개입할 자리가 없어진다. `LocalDateTime.now()`와 비교하는 순간 이 결정은 깨진다. 마이그레이션 파일 주석에도 남겼다.
+
+> 기존 테이블까지 전부 `TIMESTAMPTZ`로 옮기는 선택지도 있었으나 Phase 범위 밖이다.
+
+`CHAR(64)`는 SHA-256을 **hex** 로 저장하는 전제다. 2단계 구현에서 Base64(44자)로 인코딩하면 맞지 않는다.
+
+#### 검증 기록 — V4 (2026-09-01)
+
+```text
+Flyway   Migrating schema "public" to version "4 - add refresh tokens"
+         Successfully applied 1 migration, now at version v4
+         flyway_schema_history 4건 전부 success = t
+기동     Started BackendApplication 확인 (BUILD SUCCESSFUL 만 보고 넘기지 않는다)
+구조     \d refresh_tokens — 컬럼 8개, 시각 4개 모두 timestamp without time zone
+         UNIQUE(token_hash) / family_id / user_id 인덱스, FK ON DELETE CASCADE
+CASCADE  트랜잭션 안에서 사용자 + 토큰 INSERT → 사용자 DELETE → 토큰 0건 → ROLLBACK
+```
+
+**CASCADE 를 실제로 확인했다.** 삭제된 계정의 refresh 가 DB 에 남지 않는다 — JWT 검증 필터 4단계에서 access 쪽을 확인한 것의 짝이다.
+
+조회 계획이 Seq Scan 으로 잡히는 것은 테이블이 비어 있기 때문이며, 행이 쌓이면 `token_hash` UNIQUE 인덱스를 탄다.
+
+#### 아직 안 된 것
+
+`auth.refresh-token-expiration: 14d`를 `application.yaml`에 넣었으나 **읽는 클래스가 아직 없다.** 2단계에서 `JwtProperties`와 같은 `@ConfigurationProperties`로 바인딩한다 (`Duration`이 `14d`를 그대로 파싱한다). `jwt:` 아래에 두지 않은 이유는 refresh 가 JWT 가 아니기 때문이다.
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 

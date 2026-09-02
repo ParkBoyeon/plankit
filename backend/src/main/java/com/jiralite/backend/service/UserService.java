@@ -2,11 +2,7 @@ package com.jiralite.backend.service;
 
 import com.jiralite.backend.domain.User;
 import com.jiralite.backend.domain.UserRole;
-import com.jiralite.backend.dto.LoginRequest;
-import com.jiralite.backend.dto.LoginResponse;
-import com.jiralite.backend.dto.SignupRequest;
-import com.jiralite.backend.dto.SignupResponse;
-import com.jiralite.backend.dto.UserResponse;
+import com.jiralite.backend.dto.*;
 import com.jiralite.backend.exception.InvalidCredentialsException;
 import com.jiralite.backend.exception.LoginIdAlreadyExistsException;
 import com.jiralite.backend.mapper.UserMapper;
@@ -24,6 +20,7 @@ public class UserService {
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider jwtTokenProvider;
+    private final RefreshTokenService refreshTokenService;
 
     // 아이디 정규화
     private String normalizeLoginId(String loginId) {
@@ -45,7 +42,12 @@ public class UserService {
         }
     }
 
-    // 아이디 패스워드 검증
+    /**
+     * 아이디 패스워드 검증
+     * @param loginId
+     * @param password
+     * @return
+     */
     private User validateCredentials(String loginId, String password) {
         User user = userMapper.findByLoginId(loginId);
 
@@ -60,6 +62,7 @@ public class UserService {
         return user;
     }
 
+    // id로 사용자 인증
     public AuthUser findAuthUser(Long id) {
 
         User user = userMapper.findById(id);
@@ -107,13 +110,20 @@ public class UserService {
      * @param loginRequest
      * @return
      */
-    public LoginResponse login(LoginRequest loginRequest) {
+    public LoginResult login(LoginRequest loginRequest) {
         String loginId = normalizeLoginId(loginRequest.getLoginId());
         User user = validateCredentials(loginId, loginRequest.getPassword());
 
-        return LoginResponse.of(jwtTokenProvider.createAccessToken(user.getId()));
+        String accessToken  = jwtTokenProvider.createAccessToken(user.getId());
+        String refreshToken = refreshTokenService.issue(user.getId());
+
+        return new LoginResult(accessToken, refreshToken);
     }
 
+    /**
+     * 전체 사용자 조회
+     * @return
+     */
     public List<UserResponse> findAll() {
         return userMapper.findAll().stream()
                 .map(UserResponse::from)

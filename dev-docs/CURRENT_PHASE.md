@@ -57,7 +57,7 @@ Authentication (인증)                    ✅ 완료 (JWT 검증 필터 4단계
   ↓
 Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검증 완료)
   ↓
-Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (1단계 V4 Migration 완료)
+Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (2단계 발급/쿠키 완료)
   ↓
 [Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
@@ -1381,9 +1381,9 @@ ADMIN → 관리자 기능 접근 가능          ✅  이번에
 ```text
 1  V4 Migration — refresh_tokens 테이블 + TTL 설정 키    ✅ 완료
      ↓
-2  로그인이 refresh 를 발급하고 쿠키로 내린다             ← 갱신은 아직 없음
+2  로그인이 refresh 를 발급하고 쿠키로 내린다             ✅ 완료 (실제 요청 검증 완료)
      ↓
-3  POST /api/auth/refresh — 검증 → 새 Access + 회전       ← "만료 → 401 → 갱신 → 재시도"가 성립하는 지점
+3  POST /api/auth/refresh — 검증 → 새 Access + 회전       ← 다음. "만료 → 401 → 갱신 → 재시도"가 성립하는 지점
      ↓
 4  재사용 탐지 (family 일괄 무효화)
      ↓
@@ -1458,6 +1458,154 @@ CASCADE  트랜잭션 안에서 사용자 + 토큰 INSERT → 사용자 DELETE �
 #### 아직 안 된 것
 
 `auth.refresh-token-expiration: 14d`를 `application.yaml`에 넣었으나 **읽는 클래스가 아직 없다.** 2단계에서 `JwtProperties`와 같은 `@ConfigurationProperties`로 바인딩한다 (`Duration`이 `14d`를 그대로 파싱한다). `jwt:` 아래에 두지 않은 이유는 refresh 가 JWT 가 아니기 때문이다.
+
+> 2026-09-02에 `AuthProperties`로 바인딩하며 닫혔다. 아래 "완료 — Refresh Token 2단계" 참조.
+
+### 완료 — Refresh Token 2단계 (발급 + 쿠키, 2026-09-02)
+
+**로그인이 refresh 를 발급해 DB 에 저장하고 HttpOnly 쿠키로 내린다. 갱신(`/api/auth/refresh`)은 3단계이므로 만들지 않았다.**
+
+이 단계의 목적은 기능이 아니라 **쿠키가 실제로 나가는 것을 확정하는 것**이다. 이게 확인되기 전에 3단계를 만들면 401 이 났을 때 원인이 갱신 로직인지 쿠키 속성인지 갈라진다. 로그인을 1·2단계로 쪼갠 것과 같은 판단이다.
+
+```text
+config/AuthProperties          @ConfigurationProperties(prefix = "auth")
+                               refreshTokenExpiration(Duration) + 중첩 Cookie(secure)
+domain/RefreshToken            V4 테이블 8개 컬럼에 대응하는 plain class
+mapper/RefreshTokenMapper      insert 하나만. @Param 2개(token, ttlSeconds)
+  + RefreshTokenMapper.xml     expires_at = NOW() + #{ttlSeconds} * INTERVAL '1 second'
+security/RefreshTokenProvider  createToken() / hash()
+service/RefreshTokenService    issue(userId) → 원문 반환
+dto/LoginResult                accessToken + refresh 원문 (서비스 반환용, 응답 아님)
+service/UserService.login()    반환 LoginResponse → LoginResult, 발급 2줄 추가
+controller/AuthController      HttpServletResponse 파라미터 + ResponseCookie
+config/SecurityConfig          allowCredentials false → true, CSRF 주석 재판단
+```
+
+#### 결정 — 원문과 해시가 갈라지는 지점을 타입이 아니라 이름으로 지킨다
+
+원문도 해시도 `String` 이라 **컴파일러가 둘을 구분하지 못한다.** 실제로 구현 중 `setTokenHash(rawToken)` 으로 원문을 그대로 저장한 상태가 한 번 만들어졌고, 컴파일도 통과하고 로그인도 200 이었다. DB 가 털려도 안전하게 하려고 만든 구조가 정확히 그 반대가 되어 있었다.
+
+값 객체(`RawToken` / `TokenHash`)로 타입을 나누는 길도 있으나 이 프로젝트 규모에서는 과하다고 보고, 대신 **이름으로 드러나게** 했다.
+
+```text
+지역 변수      rawToken          "원문"이라고 읽힌다
+도메인 필드    tokenHash         "해시"라고 읽힌다
+setTokenHash(rawToken)           읽으면 문장 자체가 이상하다
+```
+
+리뷰에서 이 한 줄이 걸린 것이 이름 덕분이었다. **타입으로 못 막는 자리는 이름이 유일한 방어선이다.**
+
+#### 결정 — `LoginResult` 를 새로 만든다 (이름에 `Response` 를 쓰지 않는다)
+
+refresh 원문을 `LoginResponse` 에 넣으면 응답 body 로 나가고, 그러면 JS 가 읽을 수 있어 `HttpOnly` 로 만든 의미가 사라진다.
+
+지금까지 이 프로젝트의 DTO 는 `Request → Service → Response` 였다. 서비스가 반환한 것을 컨트롤러가 그대로 내보냈다 — **두 경계가 같았기 때문에** 타입 하나로 충분했다. 이번에 처음 갈라진다.
+
+```text
+서비스 → 컨트롤러     accessToken + refresh 원문        LoginResult
+컨트롤러 → 클라이언트  accessToken (body)
+                      refresh 원문 (Set-Cookie 헤더)    LoginResponse + 쿠키
+```
+
+이름을 `LoginTokenResponse` 같은 것으로 두면 언젠가 누군가 컨트롤러에서 그대로 `ApiResponse.success(...)` 에 넣는다. 이름이 그래도 된다고 말하기 때문이다. `InvalidCredentialsException` 을 하나로 유지한 것과 같은 판단 — 규칙이 아니라 구조로 막는다.
+
+부수 효과로 **`UserService` 가 `LoginResponse` 를 더 이상 참조하지 않는다.** 응답 조립이 컨트롤러로 옮겨갔다.
+
+#### 결정 — 쿠키 조립은 컨트롤러에 인라인, 추출은 5단계에서
+
+`ResponseEntity` 로 헤더를 붙이는 길도 있으나, 이 프로젝트의 컨트롤러는 전부 `ApiResponse<T>` 를 직접 반환한다. 하나만 `ResponseEntity` 로 감싸면 봉투를 만드는 방식이 두 벌이 된다 (CORS 를 `CorsConfigurationSource` 하나로 합친 것과 같은 기준). `HttpServletResponse` 를 파라미터로 받는 쪽을 택했고, springdoc 이 서블릿 타입 파라미터를 무시하므로 Swagger 문서도 더러워지지 않는다.
+
+`AuthProperties` 를 컨트롤러가 주입받게 되는 것이 걸리지만 사용처가 한 곳뿐이라 별도 팩토리는 과하다. **5단계 로그아웃이 같은 속성으로 삭제 쿠키(`Max-Age=0`)를 만들어야 할 때가 추출할 자리다** — `Path` 하나만 달라도 삭제가 먹지 않으므로 그때는 한 곳에 모여 있어야 한다. `ProjectService` 를 interface 로 나누지 않은 것과 같은 기준.
+
+#### 재판단 — CSRF (설계에서 예고한 자리)
+
+`SecurityConfig` 의 CSRF 주석에 *"Refresh Token 을 HttpOnly 쿠키로 넣는 순간 이 전제가 깨진다 — 그때 재판단할 것"* 이라고 남겨두었고, 이번이 그 시점이다. **기존 근거("쿠키를 쓰지 않으므로 CSRF 표적이 아니다")는 실제로 깨졌다.**
+
+그럼에도 `disable` 을 유지한다. 근거를 주석에 갱신했다.
+
+```text
+1  쿠키가 실리는 경로가 Path=/api/auth/refresh 하나뿐이다
+   다른 모든 API 는 여전히 Authorization 헤더로만 인증한다
+2  SameSite=Lax 가 크로스사이트 POST 에 쿠키를 싣지 않는다
+3  강제로 refresh 가 불려도 새 Access Token 은 응답 body 로 나가고
+   CORS 가 다른 Origin 의 응답 읽기를 막는다 — 피해 상한이 강제 회전이다
+```
+
+**다시 볼 시점은 5단계(로그아웃)다.** CSRF 로 호출되면 강제 로그아웃이라는 실제 피해가 생긴다. 주석에도 그 시점을 명시했다.
+
+주석을 갱신하지 않으면 다음에 읽는 사람이 또 "아직 그때가 아니네"로 읽는다. **재판단의 결론보다 재판단했다는 사실을 남기는 것이 요지다.**
+
+#### 검증 기록 — 2단계 (실제 요청, 2026-09-02)
+
+8093 포트에 별도 인스턴스를 띄워 확인했다. 개발 중인 8092 는 건드리지 않았다.
+
+```text
+[정상]
+POST /api/auth/login              200                                            OK
+  body                            accessToken 만. refresh 문자열 없음             OK
+  Set-Cookie                      refreshToken=... (43자)
+                                  Path=/api/auth/refresh
+                                  Max-Age=1209600  Expires=2026-09-16
+                                  HttpOnly / SameSite=Lax / Secure 없음           OK
+
+[DB]
+token_hash                        64자, ^[0-9a-f]{64}$ 통과                       OK
+expires_at - created_at           정확히 14 days  ← NOW() + INTERVAL 동작         OK
+used_at / revoked_at              둘 다 NULL                                      OK
+두 번 로그인                       family_id / token_hash 모두 다름                OK
+원문으로 조회                      0건 (평문이 저장되지 않았다)                     OK
+
+[원문 ↔ 해시 대조]  ← 3단계 조회의 전제
+쿠키 원문을 밖에서 sha256sum       82c16a99...f24a
+DB 의 token_hash                  82c16a99...f24a   완전 일치                     OK
+
+[실패]
+틀린 비밀번호                      401 INVALID_CREDENTIALS, Set-Cookie 없음        OK
+없는 아이디                        401                                            OK
+실패 2회 전후 행 수                4 → 4  (발급이 검증 뒤에 있다는 증거)            OK
+
+[로그]
+발급된 원문 2개를 직접 검색        0건                                            OK
+평문 비밀번호 / JWT(eyJ)           0건                                            OK
+Started BackendApplication         1건 (부재 확인의 대조군)                        OK
+
+[회귀]
+GET /api/projects 토큰 있음/없음   200 / 401                                      OK
+OPTIONS 프리플라이트               Access-Control-Allow-Credentials: true          OK
+```
+
+**원문과 해시를 밖에서 직접 대조한 것이 이번 검증의 핵심이다.** 쿠키로 받은 43자를 `sha256sum` 에 넣은 값이 DB 의 `token_hash` 와 완전히 일치했다. 3단계의 `WHERE token_hash = ?` 가 성립한다는 것을 코드가 아니라 값으로 확인했다.
+
+#### 검증하지 못한 것 — 브라우저 왕복
+
+**`Set-Cookie` 헤더 발급까지만 검증했다. 브라우저가 이 쿠키를 저장하고 되돌려 보내는지는 확인하지 못했다.**
+
+```text
+curl      Path 규칙을 스스로 적용하지 않는다 (헤더를 볼 뿐이다)
+Swagger   8092/8093 same-origin 이라 CORS 를 타지 않는다
+          allowCredentials(true) 가 실제로 필요한지 여기서는 드러나지 않는다
+```
+
+`Path=/api/auth/refresh` 가 의도대로 동작하는지는 **3단계에서 `@CookieValue` 가 값을 받는 순간** 드러나고, CORS 쪽은 프론트(5173)에서 `withCredentials` 로 요청할 때 드러난다(Part B). 지금은 "설정은 했고 검증은 미뤘다"로 남긴다.
+
+#### 확인된 것 둘 (예상과 달랐던 것 포함)
+
+**MyBatis 의 UUID 처리가 그냥 됐다.** `java.util.UUID` 를 `uuid` 컬럼에 넣을 때 캐스팅이 필요할 것으로 예상했으나 필요 없었다. SQL 로그에 `476b803b-...(UUID)` 로 찍힌다 — MyBatis 가 `ObjectTypeHandler` 로 넘기고 PostgreSQL 드라이버가 `setObject(UUID)` 를 네이티브로 받는다. **예상되는 함정이라도 미리 캐스트를 넣지 않은 것이 맞았다** — 넣었다면 이유를 모르는 캐스트가 영구히 남았을 것이다.
+
+**`token_hash` 가 DEBUG 로그에 남는다.** `com.jiralite.backend: DEBUG` 에 새 매퍼가 걸려 SQL 파라미터로 4건 찍혔다. 원문이 아니라 해시라 그것만으로 인증할 수는 없다(서버는 들어온 원문을 해싱해 대조한다). 다만 `UserMapper: INFO` 정책과 나란히 놓고 판단할 자리다. **3단계 조회를 디버깅할 때까지는 DEBUG 로 두고, 3단계가 끝나면 INFO 로 내린다.**
+
+#### 다음 (3단계)
+
+```text
+POST /api/auth/refresh
+  @CookieValue 로 원문 수신 → hash() → WHERE token_hash = ?
+  살아있는지 판정: used_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()
+  새 Access + 새 refresh 발급, 기존 행 used_at 기록 (회전)
+  family_id 를 물려받는다 ← issue() 시그니처가 갈라지는 지점
+  UPDATE + INSERT 가 함께 도므로 @Transactional 이 여기서 붙는다
+```
+
+**"만료 → 401 → 갱신 → 재시도"가 성립하는 것이 3단계다.** Refresh Token 을 Authorization 뒤로 민 이유가 여기서 회수된다.
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 

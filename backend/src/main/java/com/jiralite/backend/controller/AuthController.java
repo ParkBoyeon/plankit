@@ -2,12 +2,14 @@ package com.jiralite.backend.controller;
 
 import com.jiralite.backend.config.AuthProperties;
 import com.jiralite.backend.dto.*;
+import com.jiralite.backend.service.RefreshTokenService;
 import com.jiralite.backend.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
@@ -21,6 +23,7 @@ public class AuthController {
     private static final String REFRESH_TOKEN_COOKIE = "refreshToken";
     private final UserService userService;
     private final AuthProperties authProperties;
+    private final RefreshTokenService refreshTokenService;
 
     @Operation(
             summary = "회원가입",
@@ -63,5 +66,35 @@ public class AuthController {
         httpServletResponse.addHeader(HttpHeaders.SET_COOKIE, responseCookie.toString());
 
         return ApiResponse.success(LoginResponse.of(loginResult.accessToken()));
+    }
+
+    @Operation(
+            summary = "Access Token 갱신 (3-2: 검증까지만 구현됨 — 아직 토큰을 발급하지 않는다)",
+            description = """
+                    HttpOnly 쿠키로 받은 Refresh Token으로 새 Access Token을 발급받는다.
+                    요청 body는 없으며 Authorization 헤더도 보지 않는다. 인증 수단은 쿠키뿐이다.
+                    만료된 Access Token을 가진 상태에서 호출하는 것이 정상 경로이므로
+                    이 엔드포인트는 Security 체인에서 permitAll이며, 인증 판정은 핸들러가 직접 한다.
+
+                    쿠키는 Path=/api/auth/refresh로 스코프가 제한되어 있어 브라우저는 이 경로에만 싣는다.
+                    Swagger UI에서는 쿠키가 자동으로 실리므로 로그인 후 그대로 호출하면 된다.
+
+실패는 전부 401 / INVALID_REFRESH_TOKEN 하나로 합친다 — 쿠키 없음 / 해시 불일치 /
+                    폐기됨 / 이미 사용됨 / 만료 다섯 가지가 같은 응답이다. 400이 아닌 이유는 "쿠키가 없다"가
+                    형식 오류가 아니라 인증 실패이기 때문이고, 다섯을 구분하지 않는 이유는 구분해 응답하면
+                    "존재하지만 만료된 토큰"임을 알려주게 되기 때문이다. 구분은 서버 로그에만 남긴다.
+
+                    현재 구현 범위(3-2): 쿠키를 검증해 200 / 401 만 가른다. 성공해도 data는 null이며
+                    새 Access Token은 아직 발급하지 않는다. 회전(기존 토큰 무효화 + 새 쿠키 재설정)과
+                    토큰 발급은 3-3에서 추가되며 그때 이 문서도 갱신한다.
+                    """
+    )
+    @PostMapping("/refresh")
+    public ApiResponse<Void> refresh(@CookieValue(value = REFRESH_TOKEN_COOKIE, required = false) String refreshToken) {
+
+        refreshTokenService.findLiving(refreshToken);
+
+        return ApiResponse.success(null);
+
     }
 }

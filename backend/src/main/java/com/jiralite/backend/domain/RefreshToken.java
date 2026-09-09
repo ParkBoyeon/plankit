@@ -17,4 +17,5 @@ public class RefreshToken {
     private LocalDateTime usedAt;
     private LocalDateTime revokedAt;
     private LocalDateTime createdAt;
+    private boolean expired;
 }

@@ -169,4 +169,18 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.error(response));
     }
 
+    @ExceptionHandler(InvalidRefreshTokenException.class)
+    public ResponseEntity<ApiResponse<Void>> handleValidationRefresh (InvalidRefreshTokenException e) {
+        ErrorResponse response = ErrorResponse.of(
+                "INVALID_REFRESH_TOKEN",
+                "다시 로그인해 주세요."
+        );
+
+        log.warn("Refresh failed: {}", e.getMessage());
+
+        return ResponseEntity
+                .status(HttpStatus.UNAUTHORIZED)
+                .body(ApiResponse.error(response));
+    }
+
 }

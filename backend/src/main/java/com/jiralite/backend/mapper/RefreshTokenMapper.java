@@ -10,4 +10,6 @@ public interface RefreshTokenMapper {
             @Param("token") RefreshToken token,
             @Param("ttlSeconds") long ttlSeconds
     );
+
+    RefreshToken findByTokenHash(@Param("tokenHash") String tokenHash);
 }

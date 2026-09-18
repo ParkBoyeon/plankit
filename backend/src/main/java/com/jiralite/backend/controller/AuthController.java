@@ -56,20 +56,25 @@ public class AuthController {
     public ApiResponse<LoginResponse> login(@RequestBody @Valid LoginRequest loginRequest,
                                             HttpServletResponse httpServletResponse) {
         LoginResult loginResult = userService.login(loginRequest);
-        ResponseCookie responseCookie = ResponseCookie.from(REFRESH_TOKEN_COOKIE, loginResult.refreshToken())
-                        .httpOnly(true)
-                        .secure(authProperties.cookie().secure())
-                        .path("/api/auth/refresh")
-                        .maxAge(authProperties.refreshTokenExpiration())
-                        .sameSite("Lax")
-                        .build();
-        httpServletResponse.addHeader(HttpHeaders.SET_COOKIE, responseCookie.toString());
+
+        addRefreshTokenCookie(httpServletResponse, loginResult.refreshToken());
 
         return ApiResponse.success(LoginResponse.of(loginResult.accessToken()));
     }
 
+    private void addRefreshTokenCookie(HttpServletResponse httpServletResponse, String rawToken) {
+        ResponseCookie responseCookie = ResponseCookie.from(REFRESH_TOKEN_COOKIE, rawToken)
+                .httpOnly(true)
+                .secure(authProperties.cookie().secure())
+                .path("/api/auth/refresh")
+                .maxAge(authProperties.refreshTokenExpiration())
+                .sameSite("Lax")
+                .build();
+        httpServletResponse.addHeader(HttpHeaders.SET_COOKIE, responseCookie.toString());
+    }
+
     @Operation(
-            summary = "Access Token 갱신 (3-3-A: 기존 토큰 무효화까지만 구현됨 — 한 번 호출하면 세션이 끊긴다)",
+            summary = "Access Token 갱신 (3-3-B: Refresh Token 회전까지 구현됨 — 아직 Access Token은 발급하지 않는다)",
             description = """
                     HttpOnly 쿠키로 받은 Refresh Token으로 새 Access Token을 발급받는다.
                     요청 body는 없으며 Authorization 헤더도 보지 않는다. 인증 수단은 쿠키뿐이다.
@@ -86,17 +91,24 @@ public class AuthController {
                     형식 오류가 아니라 인증 실패이기 때문이고, 다섯을 구분하지 않는 이유는 구분해 응답하면
                     "존재하지만 만료된 토큰"임을 알려주게 되기 때문이다. 구분은 서버 로그에만 남긴다.
 
-                    현재 구현 범위(3-3-A): 쿠키를 검증하고, 성공하면 그 토큰을 사용됨으로 표시한다(일회용).
-                    성공해도 data는 null이며 새 Access Token도 새 쿠키도 아직 발급하지 않는다.
-                    따라서 한 번 성공하면 기존 쿠키는 즉시 무효가 되고, 같은 쿠키로 다시 호출하면 401이다.
-                    다시 갱신하려면 로그인부터 다시 해야 한다 — 의도한 중간 상태다.
-                    새 쿠키 재설정은 3-3-B, 새 Access Token 발급은 3-3-C에서 추가되며 그때 이 문서도 갱신한다.
+                    회전(Rotation): 성공하면 받은 Refresh Token은 사용됨으로 표시되고(일회용),
+                    같은 family의 새 Refresh Token이 Set-Cookie로 내려가 기존 쿠키를 덮어쓴다.
+                    따라서 연속으로 호출해도 매번 200이며 쿠키 값은 매번 바뀐다.
+                    이미 회전된 옛 쿠키로 호출하면 401이다. 무효화와 새 토큰 발급은 한 트랜잭션이라
+                    중간에 실패하면 둘 다 되돌려지고 기존 쿠키가 그대로 유효하다.
+
+                    현재 구현 범위(3-3-B): 성공해도 data는 null이며 새 Access Token은 아직 발급하지 않는다.
+                    새 Access Token 발급은 3-3-C에서 추가되며 그때 이 문서도 갱신한다.
+                    옛 쿠키 재사용 시 family 전체를 무효화하는 재사용 탐지는 아직 없다(4단계).
                     """
     )
     @PostMapping("/refresh")
-    public ApiResponse<Void> refresh(@CookieValue(value = REFRESH_TOKEN_COOKIE, required = false) String refreshToken) {
+    public ApiResponse<Void> refresh(@CookieValue(value = REFRESH_TOKEN_COOKIE, required = false) String refreshToken,
+                                     HttpServletResponse httpServletResponse) {
 
-        refreshTokenService.rotate(refreshToken);
+        String rawToken = refreshTokenService.rotate(refreshToken);
+
+        addRefreshTokenCookie(httpServletResponse, rawToken);
 
         return ApiResponse.success(null);
 

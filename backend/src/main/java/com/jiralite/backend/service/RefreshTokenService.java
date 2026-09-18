@@ -8,6 +8,7 @@ import com.jiralite.backend.security.RefreshTokenProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.UUID;
 
@@ -20,13 +21,19 @@ public class RefreshTokenService {
     private final AuthProperties authProperties;
 
     public String issue(Long userId) {
+        UUID familyId = UUID.randomUUID();
+
+        return issue(userId, familyId);
+    }
+
+    private String issue(Long userId, UUID familyId) {
         String rawToken = refreshTokenProvider.createToken();
         Long ttlSeconds = authProperties.refreshTokenExpiration().toSeconds();
 
         RefreshToken refreshToken = new RefreshToken();
         refreshToken.setUserId(userId);
         refreshToken.setTokenHash(refreshTokenProvider.hash(rawToken));
-        refreshToken.setFamilyId(UUID.randomUUID());
+        refreshToken.setFamilyId(familyId);
 
         refreshTokenMapper.insert(refreshToken, ttlSeconds);
 
@@ -68,8 +75,11 @@ public class RefreshTokenService {
 
     }
 
-    public void rotate(String rawToken) {
+    @Transactional
+    public String rotate(String rawToken) {
         RefreshToken refreshToken = findLiving(rawToken);
         markUsed(refreshToken.getId());
+
+        return issue(refreshToken.getUserId(), refreshToken.getFamilyId());
     }
 }

@@ -57,7 +57,7 @@ Authentication (인증)                    ✅ 완료 (JWT 검증 필터 4단계
   ↓
 Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검증 완료)
   ↓
-Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (3-3-A 완료, 3-3-B 다음)
+Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (3-3-B 완료, 3-3-C 다음)
   ↓
 [Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
@@ -1887,7 +1887,7 @@ findLiving 으로 살아있는 행을 얻는다 (그대로 재사용)
 
 ```text
 3-3-A  markUsed — 옛 행 무효화 (UPDATE 하나)                     ✅ 완료 (2026-09-18, [1]~[4] + race 검증)
-3-3-B  새 refresh 발급 + family 물려받기 + @Transactional + 쿠키 재설정
+3-3-B  새 refresh 발급 + family 물려받기 + @Transactional + 쿠키 재설정    ✅ 완료 (2026-09-18)
 3-3-C  새 Access Token + 반환 타입 + 전체 시나리오 회귀
 ```
 
@@ -2048,6 +2048,147 @@ AuthController        refreshTokenService.rotate(refreshToken);   findLiving 호
 **함께 고친 것 — 텍스트 블록 들여쓰기.** 실패 문단의 첫 줄이 0열에 붙어 있었다. 자바 텍스트 블록은 **가장 덜 들여쓴 줄을 기준으로** 공통 공백을 걷어내므로, 그 한 줄 때문에 나머지 모든 줄이 20칸 들여쓰기를 그대로 달고 나갔다. Swagger 는 description 을 Markdown 으로 렌더링하고 4칸 이상 들여쓴 줄은 코드 블록이 된다.
 
 전체 정리(반환 타입 / 새 Access Token)는 3-3-C 에서 한다.
+
+### 완료 — Refresh Token 3-3-B (새 refresh 발급 + family 물려받기, 2026-09-18)
+
+```text
+1  issue() 분리 — public issue(userId) → private issue(userId, familyId)    ✅
+2  rotate() 가 issue(row.getUserId(), row.getFamilyId()) 를 부르고 원문 반환   ✅
+4  컨트롤러 쿠키 재설정 — addRefreshTokenCookie() 로 login / refresh 공용    ✅ 완료 (검증 완료)
+   → 검증 중 500 발견: family_id 가 null 로 읽힌다                          ✅ 해결 (UuidTypeHandler)
+3  @Transactional (NOW() 일치 + 롤백 실험 "있을 때" 칸)                       ✅ 완료
+```
+
+3 과 4 의 순서를 바꿨다. 쿠키가 연결돼 있어야 롤백 실험에서 "없이 / 있을 때" 의 차이를 "같은 쿠키로 재호출 → 401 / 200" 으로 비교할 수 있다.
+
+#### 결정 — `issue` 시그니처는 public(userId) + private(userId, familyId)
+
+"family 는 로그인에서 태어난다"는 규칙을 `RefreshTokenService` 안에 가둔다. `familyId` 를 매개변수로만 받게 하면 `UserService` 가 family 개념을 알게 되고(3-2 에서 `RefreshTokenProvider` 를 컨트롤러에서 걷어낸 것과 같은 누수), `null` 이면 새로 만드는 방식은 호출부에서 의미가 안 보인다. `UserService.login` 은 수정 없이 그대로 동작한다.
+
+`rotate()` 반환형은 `String`(새 원문) 하나다. `userId` 는 3-3-C 의 새 Access 에서 처음 필요하므로 지금 record 를 만들지 않는다 — 3-3-A 의 "반환할 값이 없는데 타입부터 만들지 않는다"와 같은 기준.
+
+#### 밟은 것 — 원문을 두 번 만들고 저장하지 않은 쪽을 반환했다
+
+본문을 private 로 **옮기는 대신 복사**해서 `createToken()` 이 public / private 양쪽에 남았다. DB 에는 `hash(B)`, 쿠키에는 `A` — 로그인은 200 이고 쿠키도 붙지만 첫 refresh 부터 항상 `not found`. 실행 전 리뷰에서 잡았다. **생성·해싱·저장·반환은 한 메서드에서 한 번에** 일어나야 한다.
+
+#### 밟은 것 — MyBatis 가 `family_id` 를 조용히 null 로 읽는다 (검증 중 발견, 2026-09-18)
+
+curl 로 login → refresh 시 첫 refresh 가 **500**:
+
+```text
+markUsed  23(Long) → Updates: 1
+insert    Parameters: 26(Long), 8dbfe8…(String), null, 1209600(Long)     ← familyId = null
+PSQLException: null value in column "family_id" violates not-null constraint
+  Failing row contains (24, …)   ← 시퀀스만 소비. DB 에서 id 22·24 가 비어 있는 흔적
+```
+
+**MyBatis 3.5.17 에는 `UUID` TypeHandler 가 없다** (jar 확인, 핸들러 45 개 중 없음).
+
+```text
+쓰기  #{familyId}      핸들러 없으면 setObject 로 넘기고 PG 드라이버가 네이티브로 받는다 → 동작
+읽기  자동 매핑        필드 타입의 핸들러가 없으면 그 컬럼을 건너뛴다
+                       autoMappingUnknownColumnBehavior 기본값 NONE → 경고도 없다
+```
+
+- 2단계 기록의 "UUID 처리가 그냥 됐다"는 **쓰기 방향만** 확인한 것이었다. 읽기도 된다고 가정한 것이 함정
+- **3-2 부터 `familyId` 는 계속 null 이었다.** 읽는 코드가 3-3-B 에서 처음 생겨 드러났다
+- SELECT 로그에는 `family_id` 가 컬럼 목록에 있다 — SQL 이 아니라 **객체 매핑 단계**에서 버려져 SQL 로그로는 보이지 않는다
+- 같은 행의 `user_id` 는 `26(Long)` 으로 정상 — `Long` 은 핸들러가 있고 `UUID` 는 없다. 컬럼 하나만 빠진 것이 원인을 가리켰다
+- `DataIntegrityViolationException` 은 catch-all 로 떨어져 500 + 스택트레이스. 조용히 삼키지 않은 덕에 원인을 찾았다
+
+**조용한 로그아웃이 실제 장애로 재현됐다.** `@Transactional` 이 없어 UPDATE 는 커밋되고 INSERT 만 실패했다. 바로 다음 요청(16:16:07.607)은 `already used` 401 — 사용자는 아무 잘못 없이 로그아웃된다. 3단계 롤백 실험의 "없이" 칸이 임시 `throw` 없이 진짜 장애로 채워졌다.
+
+수정 방향 — **A + WARNING 채택** (2026-09-18, 사용자 결정):
+
+```text
+A  BaseTypeHandler<UUID> 구현 + mybatis.type-handlers-package 등록     전 매퍼 양방향 해결
+B  findByTokenHash 에만 resultMap + typeHandler                         다음 UUID 조회(4단계)에서 다시 밟음
+C  도메인 familyId 를 String 으로                                        타입 안전성 상실
++  auto-mapping-unknown-column-behavior: WARNING                        조용한 누락 자체를 드러낸다
+```
+
+검증 계정: `rotatetest01` (user_id 26) — curl 테스트용으로 생성.
+
+#### 해결 — `UuidTypeHandler` + WARNING (2026-09-18)
+
+```text
+typehandler/UuidTypeHandler   BaseTypeHandler<UUID>
+                              쓰기 ps.setObject(i, uuid) / 읽기 getObject(col, UUID.class) × 3
+application.yaml              mybatis.type-handlers-package: com.jiralite.backend.typehandler
+                              mybatis.configuration.auto-mapping-unknown-column-behavior: warning
+```
+
+순서를 **WARNING 먼저 → 핸들러**로 뒀다. 핸들러를 먼저 넣으면 경고가 뜰 일이 없어 설정이 누락을 잡는지 확인할 기회가 사라진다. 단, **WARNING 이 잡는 것은 "핸들러가 없다"이지 "핸들러가 틀렸다"가 아니다** — 빈 본문 핸들러를 등록하면 null 인데 경고도 사라진다. 그래서 본문을 채운 뒤에 등록했다.
+
+`type-handlers-package` 는 starter 속성이라 `mybatis` 바로 아래에 둔다. `configuration` 아래에 넣으면 에러 없이 무시된다.
+
+#### 검증 기록 — 3-3-B 회전 (curl, `rotatetest01`, 2026-09-18 17:07)
+
+```text
+login        200  Set-Cookie bvUQcwCN…                  → 27
+refresh 1    200  Set-Cookie sekR-fSo…                  27 used → 28
+refresh 2    200  Set-Cookie v01pk8su…                  28 used → 29
+refresh 3    200  Set-Cookie prHUAzWN…                  29 used → 30
+쿠키 저장소  refreshToken 1 개 (Path 일치 → 덮어쓰기)
+옛 쿠키(login 시점) 재사용    401  already used
+그 직후 현재 쿠키             200  30 used → 31    ← 4단계에서 401 로 바뀌어야 할 지점
+```
+
+- 27~31 모두 **같은 `family_id`** (`943b5044…`), 맨 위 행만 `used_at` NULL
+- **옛 쿠키 재사용 후에도 family 가 살아 있다.** 지금은 재사용을 거절만 하고 family 를 죽이지 않는다 — 4단계(재사용 탐지)의 검증 기준이 이 200 → 401 이다
+- **`NOW()` 기준선 (트랜잭션 없음):** 29 `used_at` 17:07:52.351796 / 30 `created_at` 17:07:52.354980 — 3ms 차이. 두 문장이 각자 자기 트랜잭션에서 `NOW()` 를 읽는다. `@Transactional` 후 이 둘이 **정확히 같아져야** 한다
+
+#### 검증 기록 — `@Transactional` ① NOW() 일치 (curl, 2026-09-18 17:11)
+
+`rotate()` 한 곳에만 `org.springframework.transaction.annotation.Transactional`. `markUsed` / private `issue` 에는 붙이지 않았다.
+
+```text
+old_id | used_at                     | new_id | created_at                  | same
+    33 | 17:11:23.899934             |     34 | 17:11:23.899934             | t     ← @Transactional
+    32 | 17:11:23.853074             |     33 | 17:11:23.853074             | t     ← @Transactional
+    30 | 17:08:01.287958             |     31 | 17:08:01.290450             | f     ← 붙이기 전
+```
+
+**로그를 뒤지지 않고 값으로** 한 트랜잭션을 증명했다. `NOW()` 는 트랜잭션 시작 시각이므로 UPDATE 와 INSERT 가 같은 트랜잭션에 있을 때만 같다. 3-3-A 의 DB 툴 사건(`used_at` 이 `created_at` 보다 11 분 이른 행)에서 밟은 성질이 여기서 증거가 됐다.
+
+#### 검증 기록 — `@Transactional` ② 롤백 실험 (curl, 2026-09-18 17:14~17:15)
+
+`rotate()` 의 `issue(...)` 다음에 임시 `throw new RuntimeException("rollback test")`.
+
+```text
+17:14:24  login     35 INSERT                                               200
+          refresh   markUsed(35) + issue INSERT(36) → throw                 500
+                    35 used_at NULL (UPDATE 롤백) / 36 없음 (INSERT 롤백) / 쿠키 변화 없음
+          (throw 제거, 재시작)
+17:15:20  refresh   같은 쿠키(35) → 35 used + 37 INSERT, used_at = created_at  200
+```
+
+| | `@Transactional` 없이 (UUID 버그, 16:16) | 있을 때 (17:14) |
+|---|---|---|
+| 옛 행 `used_at` | 찍힘 (커밋) | **NULL (롤백)** |
+| 새 행 | 없음 (INSERT 자체가 실패) | **없음 (롤백)** |
+| 같은 쿠키로 재호출 | **401 already used** — 조용한 로그아웃 | **200** |
+
+- "없이" 칸은 임시 `throw` 가 아니라 **진짜 장애**(family_id null)로 채워졌다
+- **시퀀스는 롤백되지 않는다.** 36 은 번호만 소비됐다 — 동시성을 위한 설계이며 PK 의 빈 번호는 버그가 아니다
+- **밟을 뻔한 것 — 되돌릴 때 `issue()` 가 두 번 남는다.** 실험 코드가 `String newToken = issue(...)` + `if (true) throw` + `return issue(...)` 였다. `if` 만 지우면 refresh 한 번에 두 행이 INSERT 되고 첫 행은 원문을 아무도 모르는 고아 행이 된다(에러 없이 200). `return issue(...)` 한 줄로 되돌렸고, 17:15 검증에서 **새 행이 37 하나뿐**임을 확인했다
+
+#### 정리 — Swagger 설명 (3-3-B)
+
+`summary` 를 3-3-B 로, 설명에 회전 동작(매 호출 새 쿠키 / 옛 쿠키 401 / 실패 시 한 트랜잭션으로 롤백)을 적었다. Access Token 미발급(3-3-C), 재사용 탐지 부재(4단계)를 범위로 명시했다.
+
+#### 3-3-B 완료 (2026-09-18)
+
+```text
+issue() 분리 + family 물려받기          ✅
+rotate() 가 새 원문 반환                 ✅
+컨트롤러 쿠키 재설정 (공용 메서드)        ✅
+UuidTypeHandler + WARNING               ✅ (검증 중 발견한 버그)
+@Transactional                          ✅ NOW() 일치 + 롤백 실험
+Swagger 설명                             ✅
+```
+
+다음은 **3-3-C** — 새 Access Token + 반환 타입 `ApiResponse<LoginResponse>` + "만료 → 401 → 갱신 → 재시도" 전체 시나리오 회귀.
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 

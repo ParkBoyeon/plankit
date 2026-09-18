@@ -12,4 +12,6 @@ public interface RefreshTokenMapper {
     );
 
     RefreshToken findByTokenHash(@Param("tokenHash") String tokenHash);
+
+    int markUsed(@Param("id") Long id);
 }

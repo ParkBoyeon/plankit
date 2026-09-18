@@ -58,4 +58,18 @@ public class RefreshTokenService {
 
         return refreshToken;
     }
+
+    private void markUsed(Long id) {
+        int result = refreshTokenMapper.markUsed(id);
+
+        if (result == 0) {
+            throw new InvalidRefreshTokenException("already used (race)");
+        }
+
+    }
+
+    public void rotate(String rawToken) {
+        RefreshToken refreshToken = findLiving(rawToken);
+        markUsed(refreshToken.getId());
+    }
 }

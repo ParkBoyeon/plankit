@@ -21,5 +21,12 @@
         WHERE token_hash = #{tokenHash}
     </select>
 
+    <update id="markUsed">
+        UPDATE refresh_tokens
+        SET used_at = NOW()
+        WHERE id = #{id}
+            AND used_at IS NULL
+    </update>
+
 
 </mapper>

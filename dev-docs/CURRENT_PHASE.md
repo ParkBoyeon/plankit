@@ -57,7 +57,7 @@ Authentication (인증)                    ✅ 완료 (JWT 검증 필터 4단계
   ↓
 Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검증 완료)
   ↓
-Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (3단계의 3-1까지 완료)
+Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (3-3-A 완료, 3-3-B 다음)
   ↓
 [Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
@@ -1879,7 +1879,175 @@ findLiving 으로 살아있는 행을 얻는다 (그대로 재사용)
 
 `UPDATE` + `INSERT` 가 함께 도므로 **`@Transactional` 이 여기서 붙는다.** 한쪽만 성공하면 사용자가 조용히 로그아웃되거나(UPDATE 만) 옛 토큰이 계속 산다(INSERT 만).
 
-`markUsed` 를 `WHERE id = ? AND used_at IS NULL` 로 두고 갱신된 행 수를 확인할지도 3-3 에서 정한다 — 동시 갱신 두 건 중 하나만 성공하게 만드는 한 줄이다(프론트의 동시 갱신 문제 자체는 Part B 범위).
+`markUsed` 를 `WHERE id = ? AND used_at IS NULL` 로 두고 갱신된 행 수를 확인할지도 3-3 에서 정한다 — 동시 갱신 두 건 중 하나만 성공하게 만드는 한 줄이다(프론트의 동시 갱신 문제 자체는 Part B 범위). → **채택했다. 아래 "진행 중 — Refresh Token 3-3-A" 참조.**
+
+### 완료 — Refresh Token 3-3-A (옛 행 무효화, 2026-09-16 ~ 09-18)
+
+3-3 을 다시 셋으로 쪼갰다. 3-1·3-2 와 같은 기준이다 — 갱신이 실패했을 때 원인이 **UPDATE 가 안 돌았다 / 새 쿠키가 안 나갔다 / Access 가 틀렸다** 로 갈라지지 않게 한다.
+
+```text
+3-3-A  markUsed — 옛 행 무효화 (UPDATE 하나)                     ✅ 완료 (2026-09-18, [1]~[4] + race 검증)
+3-3-B  새 refresh 발급 + family 물려받기 + @Transactional + 쿠키 재설정
+3-3-C  새 Access Token + 반환 타입 + 전체 시나리오 회귀
+```
+
+**A 가 끝나면 갱신할 때마다 사용자가 로그아웃된다.** 옛 토큰은 죽었고 새 토큰은 아직 없기 때문이며, 의도한 중간 상태다. 이 순서인 이유가 둘이다.
+
+- **`used_at` 이 찍히는 정상 경로가 처음 생긴다.** 3-2 에서 만든 `already used` 갈래는 `psql` 로 손으로 만들어야만 도달할 수 있었다. A 가 끝나면 실제 요청으로 도달한다
+- **A 에서 보는 그 "조용한 로그아웃"이 B 에서 `@Transactional` 을 붙이는 이유 그 자체다.** UPDATE 만 성공한 상태를 문서로 읽는 것과 직접 보는 것은 다르다
+
+#### 결정 — `WHERE id = ? AND used_at IS NULL` (3-2 에서 미뤄둔 항목)
+
+`findLiving` 이 방금 `used_at IS NULL` 을 확인했는데 또 거는 이유는 **확인과 갱신 사이에 틈이 있기 때문**이다.
+
+```text
+요청 1  findLiving 통과 (used_at 은 NULL)
+요청 2  findLiving 통과 (아직 NULL — 요청 1 이 UPDATE 하기 전)
+요청 1  UPDATE
+요청 2  UPDATE        ← 조건이 없으면 이것도 성공한다
+```
+
+조건이 없으면 **한 토큰으로 두 번 갱신된다.** 회전이 일회용을 보장한다는 전제가 깨지고, 4단계가 읽을 재사용 신호도 생기지 않는다.
+
+조건을 걸면 검사와 갱신이 **한 문장 안에서** 일어나 DB 가 하나만 통과시킨다. `findLiving` 의 검사는 사용자에게 사유를 알려주기 위한 것이고, **일회용의 진짜 보장은 이 `WHERE` 한 줄이다.** 애플리케이션 코드로는 막을 수 없는 종류다.
+
+그 결과 `markUsed` 는 **갱신된 행 수를 반환해야 의미가 생긴다.** `void` 로 두면 0 행이어도 조용히 지나가 조건을 건 것 자체가 무의미해진다.
+
+#### 결정 — 실패 사유를 `already used` 와 `already used (race)` 로 나눈다
+
+응답은 여전히 `401 / INVALID_REFRESH_TOKEN` 하나다. 3-1 에서 세운 **"응답은 합치고 로그에서만 구분한다"** 를 그대로 따른다. 나누는 것은 로그뿐이고, 기준은 **4단계가 둘을 다르게 해석해야 하는가**다.
+
+```text
+findLiving 에서 걸림    조회 시점에 이미 죽어 있었다 — 시간차가 있다.  탈취 의심 ↑
+markUsed 에서 0 행       조회 후 경합에서 졌다 — 밀리초 단위.          동시 갱신 가능성 ↑
+```
+
+4단계에서 재사용을 탈취 신호로 해석할 때 오탐을 줄일 단서가 된다. 지금은 읽는 곳이 없지만, 나중에 합치기는 쉽고 이미 지나간 사건을 되살릴 수는 없다.
+
+#### 결정 — `rotate(rawToken)` 으로 감싼다 (컨트롤러는 한 줄)
+
+```text
+A안   컨트롤러가 findLiving 으로 row 를 받고 → row.getId() 로 markUsed 호출
+B안   RefreshTokenService.rotate(rawToken) 안에서 둘을 부른다        ← 채택
+```
+
+A안이면 **컨트롤러가 "회전은 조회 후 `used_at` 을 찍는 것"이라는 절차를 알게 된다.** 3-1 의 `RefreshTokenProvider` 주입을 "보안 세부를 컨트롤러가 아는 것은 계층상 맞지 않다"며 3-2 에서 걷어낸 것과 같은 종류다.
+
+결정적인 것은 트랜잭션이다. B 에서 `@Transactional` 이 붙어야 할 자리가 `findLiving + markUsed + issue` 를 감싸는 메서드인데, **그게 컨트롤러라면 붙일 곳이 없다.**
+
+`markUsed` 는 `private` 로 내린다. `rotate()` 밖에서 `used_at` 만 찍는 것은 "토큰을 죽이되 새 것을 안 주는" 상태를 만드는 일이라 의미 있는 연산이 아니다. `findLiving` 은 `public` 으로 남긴다 — 4단계(재사용 탐지)와 5단계(로그아웃)가 조회를 필요로 한다.
+
+**자기 호출 함정은 이 구조에 해당하지 않는다.** 경계는 바깥에서 들어오는 진입점(`rotate()`)에 한 번만 걸리면 되고, 내부의 `markUsed` 는 이미 열린 트랜잭션을 물려받는다. `markUsed` 에 따로 `@Transactional` 을 붙이는 것이 오히려 경계를 흐린다.
+
+#### A 에서는 `@Transactional` 을 붙이지 않는다
+
+쓰기가 `UPDATE` 하나뿐이고 단일 문장은 DB 가 이미 원자적으로 처리한다. 붙일 자리는 `INSERT` 가 합류하는 B 다. **지금 붙이면 B 에서 "이게 실제로 도는지" 확인할 기준선이 사라진다.**
+
+#### 밟은 것 — `#{id}` 의 `#` 을 빠뜨렸다
+
+```text
+WHERE id = {id}        MyBatis 가 파라미터로 보지 않는다. 글자 그대로 SQL 에 실린다
+WHERE id = #{id}
+```
+
+**기동은 통과한다.** MyBatis 는 XML 안의 SQL 문자열을 파싱하지 않으므로 첫 호출에서만 터진다. Authorization 단계의 "Mapper XML 오타는 기동을 통과한다", 3-2 의 `id="select"` 와 같은 계열이고, 아직 호출자가 없어 조용했다.
+
+`parameterType="Long"` 도 함께 지웠다. `@Param("id")` 를 붙이면 MyBatis 가 Map 으로 감싸므로 선언과 실제가 어긋나고, 같은 XML 의 다른 두 statement 도 쓰지 않는다. **틀린 값을 말하는 선언이라 지우는 편이 정확하다.**
+
+#### 밟은 것 — 서비스 `markUsed` 가 `int` 를 반환했다
+
+0 행이면 예외를 던지므로 **`return` 에 도달하면 값은 언제나 1** 이다. 호출자가 분기할 여지가 없는데 반환형이 "확인할 것이 있다"고 말한다.
+
+```text
+Mapper.markUsed    int     DB 가 몇 행을 갱신했는지는 사실이다. 유지
+Service.markUsed   void    판정이 끝난 뒤이므로 돌려줄 것이 없다
+```
+
+`findLiving` 이 `RefreshToken` 을 반환하는 것과 대비된다 — 그것은 3-3-B·C 가 실제로 쓸 값(`id` / `familyId` / `userId`)이라 반환형이 일을 한다.
+
+#### 현재 상태 — 배선이 남았다 (다음 작업)
+
+```text
+RefreshTokenMapper.markUsed        ✅ int markUsed(@Param("id") Long id)
+RefreshTokenMapper.xml             ✅ <update id="markUsed"> — NOW() + 조건부 WHERE
+RefreshTokenService.markUsed       ✅ 0 행이면 already used (race)
+rotate(rawToken) + 컨트롤러 배선    ✅ 완료 (2026-09-18)
+```
+
+**지금 `markUsed` 는 아무도 부르지 않는 죽은 코드다.** 3-2 를 A(배선 + 조회가 실제로 도는 것 확인) → B(판정) 로 쪼갠 것과 같은 상황이고, 위 `#{id}` 오타가 그 판단이 옳았다는 증거다 — 실행하기 전에는 드러나지 않았다.
+
+```text
+RefreshTokenService   public void rotate(String rawToken)
+                          RefreshToken row = findLiving(rawToken);
+                          markUsed(row.getId());
+                      ← B 에서 issue(row.getUserId(), row.getFamilyId()) 가 여기 붙는다
+                      markUsed 를 private 로 내린다
+
+AuthController        refreshTokenService.rotate(refreshToken);   findLiving 호출을 대체
+```
+
+`rotate()` 의 반환형은 A 에서 `void` 로 둔다. **B 에서 반드시 바뀌지만**(새 refresh 원문 + `userId`), 지금 반환할 값이 존재하지 않는데 타입만 먼저 만드는 것은 선행 구현이다.
+
+#### 배선 후 확인할 것 ([1]~[4] 수행 완료)
+
+```text
+[1] 정상 쿠키로 갱신        200 + psql 로 used_at 찍힘 + 로그의 UPDATE 파라미터에 id
+[2] 같은 쿠키로 재호출      401  already used
+    ★ 3-2 에서 psql 로 만들어야 했던 상태에 처음으로 실제 경로로 도달한다
+[3] psql 로 used_at 을 미리 채우고 갱신   401  already used   (race 가 아니다)
+[4] 회귀 — 로그인 후 새 쿠키로는 정상 동작
+```
+
+`#{id}` 수정이 실제로 도는 것을 확인하는 것이 [1] 의 절반이다.
+
+**`already used (race)` 경로는 진짜 경합 없이는 도달하기 어렵다.** 코드가 존재한다는 것까지만 확인하고 도달하지 못했다는 사실을 남기는 것이 정직한 기록이다. 굳이 본다면 `findLiving` 과 `markUsed` 사이에 디버거로 멈춰두고 다른 요청을 보내는 방법이 있다.
+
+#### 검증 기록 — 3-3-A 배선 (실제 요청, Swagger, 2026-09-18)
+
+```text
+11:14:32  login     INSERT 18번 행 (user 19, hash cae5c3d53b17ac88…)                200
+[1] 11:14:40  refresh   lookup hashPrefix=cae5c3d53b17ac88
+                        markUsed Parameters: 18(Long) → Updates: 1                    200
+                        psql: 18번 행 used_at = 11:14:40.049949
+[2] 11:14:44  refresh   같은 hashPrefix, findByTokenHash Total: 1
+                        Refresh failed: already used  (race 아님, UPDATE 미실행)       401
+    11:14:48  refresh   [2] 와 동일                                                   401
+
+11:19:36  login     INSERT 19번 행 (hash 207a7edaeaab5cd7…)                           200
+          DB 툴(auto-commit 꺼짐) 에서 UPDATE used_at — 커밋하지 않은 채 방치
+[race] 11:20:12  refresh   findLiving 통과 (미커밋 변경은 안 보임, READ COMMITTED)
+                           markUsed Parameters: 19(Long) → 행 락 대기 (pg_stat_activity: pid 60 blocked_by 36)
+       11:21:59  DB 툴 COMMIT → UPDATE 재개, WHERE 재평가 → Updates: 0
+                           Refresh failed: already used (race)                        401 (107007ms)
+[3] 11:23:04  refresh   같은 쿠키, 커밋된 used_at → findLiving 에서 걸림
+                        Refresh failed: already used  (race 아님, UPDATE 미실행)       401
+[4] 11:25:58  login     INSERT 20번 행 (hash ef21d5044e9f64df…)                    200
+    11:26:00  refresh   markUsed Parameters: 20(Long) → Updates: 1                 200
+```
+
+```text
+검증 요약   [1] 200 + used_at   [2] 401 already used   [3] 401 already used   [4] 200   race 401 already used (race)
+```
+
+- **`#{id}` 수정이 실제로 도는 것을 확인했다.** `WHERE id = ?` + `18(Long)` 바인딩
+- **[2] 에서 `markUsed` 의 UPDATE 가 아예 나가지 않았다.** `findLiving` 사전 검사가 먼저 걸렀다 — 사유 전달(`findLiving`)과 일회용 보장(조건부 `WHERE`)의 역할 분리가 로그로 드러난다
+- **3-2 에서 psql 로만 도달하던 `already used` 갈래에 처음으로 실제 경로로 도달했다**
+- 처음 테스트에서 "안 되는 것 같다"고 느낀 원인은 컨트롤러가 여전히 `findLiving` 을 부르고 있던 것 — 서비스에 `rotate()` 를 만들고 호출부를 바꾸지 않았다. 16·17번 행의 `used_at` 이 `NULL` 인 것이 그 흔적이다
+- 응답 body 만으로는 판정하지 않았다. 다섯 실패가 같은 봉투이므로 `hashPrefix` 일치 + 로그 사유로 판정했다
+- **`already used (race)` 에 실제로 도달했다 — 의도하지 않은 경로로.** DB 툴의 auto-commit 이 꺼져 있어 `used_at` UPDATE 가 트랜잭션 안에 남았고, 그것이 디버거 대신 "확인과 갱신 사이의 틈"을 만들었다
+  - `findLiving` 은 미커밋 값을 보지 못해 통과했다 (READ COMMITTED)
+  - 앱의 UPDATE 는 행 락을 기다렸고, 커밋 후 PostgreSQL 이 **WHERE 를 최신 커밋 값으로 재평가**해 0 행이 됐다
+  - "일회용의 진짜 보장은 조건부 `WHERE` 한 줄이다"가 실제 동작으로 증명됐다. 조건이 없었다면 이 요청은 200 이었다
+- **밟은 것 — 커밋 안 된 트랜잭션이 요청을 107초 붙잡았다.** Swagger 는 무한 로딩으로 보였다. 락 대기는 앱 로그에 아무것도 남기지 않으므로 `pg_stat_activity` / `pg_blocking_pids()` 로 찾았다
+- **밟은 것 — `used_at` (11:08:05) 이 `created_at` (11:19:36) 보다 이르다.** PostgreSQL 의 `NOW()` 는 문장 시각이 아니라 **트랜잭션 시작 시각**이고, 그 DB 툴 트랜잭션은 11:08 부터 열려 있었다. 수동 조작으로 생긴 데이터 이상이며 앱 코드의 문제는 아니다 — 앱은 요청마다 짧은 트랜잭션이라 차이가 없다
+
+#### 정리 — Swagger 설명 (완료)
+
+`summary` 를 3-3-A 로 바꾸고 "현재 구현 범위" 문단에 **한 번 성공하면 기존 쿠키가 즉시 무효가 되어 재호출은 401** 이라는 사실을 적었다. Swagger 의 `refreshToken` 입력칸은 비워 둔다는 안내도 추가했다(브라우저가 JS 의 `Cookie` 헤더 설정을 막아 값을 넣어도 전송되지 않는다 — 이번 검증 중 실제로 헷갈린 지점).
+
+**함께 고친 것 — 텍스트 블록 들여쓰기.** 실패 문단의 첫 줄이 0열에 붙어 있었다. 자바 텍스트 블록은 **가장 덜 들여쓴 줄을 기준으로** 공통 공백을 걷어내므로, 그 한 줄 때문에 나머지 모든 줄이 20칸 들여쓰기를 그대로 달고 나갔다. Swagger 는 description 을 Markdown 으로 렌더링하고 4칸 이상 들여쓴 줄은 코드 블록이 된다.
+
+전체 정리(반환 타입 / 새 Access Token)는 3-3-C 에서 한다.
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 

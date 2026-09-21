@@ -2321,7 +2321,7 @@ Set-Cookie: refreshToken=…; Path=/api/auth/refresh; Max-Age=1209600; …; Http
 
 - **2단계에서 쿠키 `Path` 를 좁힌 설계가 틀린 것이 아니라, 클라이언트마다 쿠키 규칙 해석이 다르다는 것이 드러났다.** "브라우저에서 되니까 된다"는 HTTP 클라이언트 전반에 대해 참이 아니다 — Part B 에서 axios 로 붙일 때 같은 종류를 또 만난다
 - 우회: 로그인 응답의 `Set-Cookie` 를 직접 파싱해 `WebRequestSession` 에 `Cookie` 객체로 심는다. **한 번 심고 나면 이후 회전은 자동으로 갱신된다** — refresh 요청의 경로는 `/api/auth/refresh` 라서 위 규칙에 걸리지 않는다
-- Swagger UI 로 C-3 를 끝까지 할 수 없는 별개의 이유도 있다. `OpenApiConfig` 에 `SecurityScheme` 이 없어 **Authorize 버튼이 없고**, 보호 API 를 토큰으로 호출할 방법이 UI 에 없다 (TODO, 3-3-C 범위 밖)
+- Swagger UI 로 C-3 를 끝까지 할 수 없는 별개의 이유도 있었다. `OpenApiConfig` 에 `SecurityScheme` 이 없어 **Authorize 버튼이 없고**, 보호 API 를 토큰으로 호출할 방법이 UI 에 없었다 → **해소했다. 아래 참조**
 
 #### 밟은 것 — 검증을 여러 호출로 나눴다가 `$A1` 이 통째로 비었다
 
@@ -2362,6 +2362,25 @@ Set-Cookie: refreshToken=…; Path=/api/auth/refresh; Max-Age=1209600; …; Http
 `summary` 를 3-3-C 로 바꾸고 새 Access Token 이 `data.accessToken` 으로 내려가는 것, 로그인 응답과 같은 `TokenResponse` 인 것을 적었다. "data 는 null" 문단을 걷어냈다.
 
 이번 단계에서 밟은 두 가지도 설명에 넣었다 — **같은 초에 발급하면 토큰 문자열이 같아진다**(정상), **브라우저가 아닌 클라이언트는 `Path` 불일치로 쿠키를 버릴 수 있다**(서버가 아니라 클라이언트를 먼저 의심한다). 범위로는 재사용 탐지 부재(4단계)와 로그아웃 부재(5단계)를 남겼다.
+
+#### 정리 — Swagger Authorize 버튼 (2026-09-21)
+
+C-3 를 PowerShell 로 돌려야 했던 이유 중 하나를 없앴다. 기능이 아니라 **이미 도입한 Swagger 의 확장**이다.
+
+```text
+components.securitySchemes.bearerAuth   어떤 인증 수단이 있는가   → Authorize 버튼이 생긴다
+security: [{ bearerAuth: [] }]          어떤 요청에 적용하는가    → 요청에 헤더가 실린다
+```
+
+**둘 다 필요하다.** 앞의 것만 넣으면 버튼은 생기지만 값을 넣어도 요청에 실리지 않는다.
+
+적용 범위는 **전역(`addSecurityItem`)** 으로 했다. 컨트롤러마다 `@SecurityRequirement` 를 붙이는 쪽이 문서로서는 정확하지만, 컨트롤러가 늘 때마다 붙여야 하고 빠뜨리면 조용히 안 된다. 지금 목적은 테스트 편의다.
+
+그 대가로 `signup` / `login` / `refresh` 에도 자물쇠가 붙고 Authorization 헤더가 실린다. **동작에는 영향이 없다** — 셋 다 `permitAll` 이고, 만료된 토큰이 실려도 `JwtAuthenticationFilter` 가 예외를 삼켜 `SecurityContext` 만 빈 채로 통과한다. 3단계에서 "예외를 삼킨다"고 정해둔 동작이 여기서 값을 한다. 문서 정확도가 필요해지면 그 셋에 `@SecurityRequirement(name = "")` 로 전역 설정을 무효화하면 된다.
+
+`scheme("bearer")` 이므로 **Swagger UI 가 `Bearer ` 접두사를 붙인다.** Authorize 창에는 토큰 값만 넣는다 — `Bearer eyJ…` 를 통째로 넣으면 `Bearer Bearer eyJ…` 가 되어 401 이다. `Info` 설명에 그 안내를 넣었다.
+
+검증: 재기동 후 Authorize 버튼 표시 → 로그인 토큰으로 Authorize → 보호 API 200 → Logout 후 같은 요청 401. **마지막 줄이 "헤더가 실려서 200 인지, 원래 열려 있어서 200 인지"를 가른다** (3-4 회귀 표의 "헤더 없음" 줄과 같은 역할).
 
 #### 3-3-C 완료 (2026-09-21)
 

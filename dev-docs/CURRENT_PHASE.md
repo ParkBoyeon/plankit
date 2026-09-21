@@ -57,7 +57,7 @@ Authentication (인증)                    ✅ 완료 (JWT 검증 필터 4단계
   ↓
 Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검증 완료)
   ↓
-Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (3-3-B 완료, 3-3-C 다음)
+Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (3단계 회전 완료, 4단계 재사용 탐지 다음)
   ↓
 [Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
@@ -2188,7 +2188,195 @@ UuidTypeHandler + WARNING               ✅ (검증 중 발견한 버그)
 Swagger 설명                             ✅
 ```
 
-다음은 **3-3-C** — 새 Access Token + 반환 타입 `ApiResponse<LoginResponse>` + "만료 → 401 → 갱신 → 재시도" 전체 시나리오 회귀.
+다음은 **3-3-C** — 새 Access Token + 반환 타입 `ApiResponse<TokenResponse>` + "만료 → 401 → 갱신 → 재시도" 전체 시나리오 회귀. → **완료. 아래 참조.**
+
+### 완료 — Refresh Token 3-3-C (새 Access Token + 전체 시나리오 회귀, 2026-09-21)
+
+```text
+C-1  rotate() 반환형 확장 — userId 를 밖으로 내보낸다        ✅ 완료
+C-2  새 Access Token 발급 + 응답 타입 교체                    ✅ 완료 (이중 회전 버그 발견·수정)
+C-3  전체 시나리오 회귀 (만료 → 401 → 갱신 → 재시도)          ✅ 완료
+```
+
+3-1·3-2·3-3-A·B 와 같은 기준으로 셋으로 쪼갰다 — 실패했을 때 원인이 **userId 가 안 넘어왔다 / Access 가 안 만들어졌다 / 봉투가 안 바뀌었다** 로 갈라지지 않게 한다. C-1 직후는 겉보기 동작이 3-3-B 와 완전히 같고, 그것이 C-1 의 통과 기준이다.
+
+#### 결정 — 새 Access Token 은 `UserService.reissue()` 가 조합한다
+
+```text
+A안  RefreshTokenService.rotate() 안에서 jwtTokenProvider 까지 부른다
+B안  컨트롤러가 rotate() 결과로 Access 를 만든다
+C안  rotate() 는 (새 원문 + userId) 만 반환하고 UserService.reissue() 가 둘을 조합한다   ← 채택
+```
+
+A안은 `RefreshTokenService` 가 다른 토큰 종류의 발급까지 알게 된다. 이 클래스의 책임은 refresh 하나의 생애주기다.
+
+B안은 3-3-A 에서 이미 기각한 형태다. 그때 컨트롤러가 `findLiving` → `markUsed` 절차를 아는 구조를 "보안 세부를 컨트롤러가 아는 것은 계층상 맞지 않다"며 걷어냈는데, **"갱신 = 회전 + Access 재발급"이라는 절차를 컨트롤러가 아는 것**은 같은 종류의 누수다.
+
+C안이면 `UserService.login()` 이 이미 `createAccessToken` + `refreshTokenService.issue()` 를 조합하는 자리이므로 **토큰 쌍을 만드는 지점이 한 곳으로 모인다.** 컨트롤러의 `login` 과 `refresh` 가 같은 모양이 된다.
+
+`reissue()` 에는 `@Transactional` 을 붙이지 않는다. DB 를 건드리는 것은 `rotate()` 안이 전부이고 경계는 3-3-B 에서 이미 거기에 걸었다. 바깥에 한 겹 더 두르면 3-3-B 의 `NOW()` 일치 검증이 무엇을 증명한 것인지 흐려진다.
+
+**재발급 시 사용자 존재를 다시 확인하지 않는다.** 삭제된 사용자에게 새 Access 가 나가도, 그 토큰으로 보호 API 를 치면 `JwtAuthenticationFilter` 가 `findAuthUser` 로 DB 를 조회해 `null` 이면 401 이다. 판정 지점이 이미 하나 있으므로 두 벌로 만들지 않는다.
+
+#### 결정 — `RotateResult` record 를 만든다 (3-3-A·B 기준의 귀결)
+
+3-3-A 에서 `void`, 3-3-B 에서 `String` 이었던 이유는 매번 같았다 — "반환할 값이 없는데 타입부터 만들지 않는다". C-1 에서 처음으로 돌려줄 값이 둘이 된다.
+
+**새로 INSERT 한 `RefreshToken` 행을 그대로 반환하면 되지 않는가?** 안 된다. 그 행에는 **원문이 없다** — 해시만 저장하기 때문이다(2단계 결정). 원문은 메모리에만 잠깐 존재하고 쿠키로 나가면 끝이다. 이 비대칭이 별도 타입이 필요한 진짜 이유다.
+
+#### 결정 — `LoginResponse` / `LoginResult` 를 `TokenResponse` / `TokenResult` 로 rename
+
+두 엔드포인트가 같은 것을 내려보내므로 이름이 그 사실을 말하게 한다. `LoginResponse` 가 담는 것은 "로그인 결과"가 아니라 Access Token 하나다.
+
+필드가 같은 `RefreshResponse` 를 따로 만드는 안은 택하지 않았다 — 나중에 한쪽만 고치는 사고를 부른다. Response 와 Result 를 **함께** 바꿨다. 한쪽만 바꾸면 "Response 는 Token 인데 Result 는 Login" 이 되어 더 어색해진다.
+
+#### 밟은 것 — 한 요청에 회전이 두 번 일어났다 (C-2)
+
+C-1 에서 `.rawToken()` 만 붙여 살려둔 줄을 지우지 않고 `reissue()` 를 그 아래에 덧붙였다.
+
+```java
+String rawToken = refreshTokenService.rotate(refreshToken).rawToken();   // 회전 1회차
+addRefreshTokenCookie(httpServletResponse, rawToken);
+TokenResult tokenResult = userService.reissue(refreshToken);             // 회전 2회차
+```
+
+`refreshToken` 은 쿠키로 들어온 원문 그대로다. 1회차가 그것을 소비하면 2회차는 죽은 토큰으로 `findLiving` 을 다시 부른다.
+
+```text
+1회차 rotate(R1)   R1 used 찍힘 → R2 INSERT.  커밋됨
+                   addRefreshTokenCookie(R2)   Set-Cookie 가 응답에 붙는다
+2회차 rotate(R1)   findLiving(R1) → already used → 401
+```
+
+**모든 refresh 요청이 401 이 되는데, 그 직전에 R1 은 이미 죽었다.** 3-3-B 의 조용한 로그아웃과 증상이 같지만 원인이 다르다 — 그때는 트랜잭션 경계가 없어서였고, 이번엔 **경계는 멀쩡한데 경계를 두 번 통과**했다. `@Transactional` 은 1회차를 롤백해주지 않는다. 1회차는 정상 종료했으므로 되돌릴 이유가 없다.
+
+응답도 모순된다. `addRefreshTokenCookie` 가 예외보다 먼저 실행되므로 클라이언트는 **401 응답에 유효한 새 쿠키가 실려 오는** 상태를 받는다.
+
+- **컴파일도 통과하고 두 메서드 이름 다 그럴듯하다.** 기능을 "추가"하는 작업이라 기존 줄을 "대체"하는 것으로 보이지 않았다
+- 실제 요청 한 번이면 즉시 드러난다. 단계를 쪼개고 매번 회귀를 돌리는 이유
+- 수정 후 **`AuthController` 의 `RefreshTokenService` 의존성이 아무도 쓰지 않게 되어 함께 제거했다.** 이것이 단순한 정리가 아니다 — 3-2 에서 `RefreshTokenProvider` 주입을 걷어내고 3-3-A 에서 B안을 기각한 결정이 **실제로 안착했다는 증거가 이 의존성이 사라지는 것**이다. 남겨두면 다음에 또 컨트롤러에서 `rotate()` 를 부르는 길이 열려 있고, 방금 그 길로 한 번 갔다
+
+#### 밟은 것 — `issue()` 를 생성자 인자 안에 넣었다 (C-1 리뷰에서 수정)
+
+```java
+return new RotateResult(issue(row.getUserId(), row.getFamilyId()), row.getUserId());
+```
+
+`issue()` 는 `INSERT` 하는 호출이다. 부작용이 있는 호출은 **호출 횟수와 순서가 곧 동작**인데, 인자 위치에 들어가면 "객체 하나 만든다"로 읽힌다.
+
+3-3-B 에서 롤백 실험을 되돌릴 때 `issue()` 가 두 번 남을 뻔했던 것을 잡아낸 것은 그 호출이 **줄 맨 앞에 있어서**였다. 인자 안으로 들어가면 같은 사고가 다음엔 안 보인다 — 에러도 안 나고 200 이 나가므로 행을 세기 전에는 드러나지 않는다. 지역변수로 분리했고, 회귀에 **"갱신 1회 = 새 행 1개"** 를 명시적인 확인 항목으로 넣었다.
+
+변수명도 `refreshToken` → `row` 로 바꿨다. 컨트롤러의 `refreshToken`(쿠키 원문)과 같은 이름이라, 4단계에서 행과 원문을 한 메서드에서 같이 다룰 때 충돌한다.
+
+#### 검증 기록 — C-1 (curl, `claudetest01` user 27, 2026-09-21 14:30)
+
+```text
+login → refresh 2회        200 / 200 / 200   쿠키 매번 변경
+옛 쿠키 재사용              401 INVALID_REFRESH_TOKEN
+그 직후 현재 쿠키           200              옛 쿠키 거절이 현재 쿠키를 죽이지 않는다
+쿠키 없이                   401
+```
+
+```text
+ id | family_id   | created_at   | used_at
+ 46 | 246ac99a…   | 57.736523    | 57.809653
+ 47 | 246ac99a…   | 57.809653    | 57.890018
+ 48 | 246ac99a…   | 57.890018    | (NULL)
+```
+
+행이 정확히 3개(login 1 + refresh 2) — **갱신 1회당 INSERT 1행.** 고아 행 없음. `used_at = 다음 행 created_at` 이 두 쌍 모두 일치해 `@Transactional` 유지도 확인했다.
+
+#### 밟은 것 — 같은 초에 발급된 Access Token 은 문자열까지 같다 (C-2 검증 중)
+
+C-2 검증에서 login / refresh 1 / refresh 2 의 `accessToken` 이 **완전히 동일한 문자열**이었다. 옛 토큰을 그대로 돌려주는 것처럼 보였다.
+
+```text
+login      iat 1789970217  exp 1789972017
+refresh 1  iat 1789970217  exp 1789972017     ← 세 요청이 전부 14:56:57 안에서 끝났다
+refresh 2  iat 1789970217  exp 1789972017
+```
+
+**JWT 의 시각 클레임은 초 단위다.** `sub` 가 같고 `iat`/`exp` 가 같으면 페이로드가 같고, 서명은 결정적이므로 결과 문자열이 바이트까지 같아진다. 14초 뒤 다시 호출하니 `iat 1789970231` 로 달랐다 — `createAccessToken` 이 매번 `Instant.now()` 를 읽으므로 정상이다.
+
+- **"갱신됐다"를 토큰 문자열 비교로 판정하면 안 된다.** 정상 동작을 실패로 읽고 없는 버그를 쫓게 된다. 판정은 **행동**으로 한다 — 만료된 토큰으로 401, 갱신 후 토큰으로 200
+- 3-3-A 의 "응답 body 만으로는 판정하지 않았다"와 같은 기준인데, 이번엔 **body 가 오히려 거짓말처럼 보이는** 방향이었다
+- 같은 사용자가 같은 초에 두 번 로그인해도 Access Token 이 동일하다. Access 는 상태가 없어 문제되지 않는다
+
+#### 밟은 것 — PowerShell 이 refresh 쿠키를 조용히 버린다 (C-3 준비 중)
+
+`Invoke-RestMethod -SessionVariable` 로 로그인했는데 `$S.Cookies.Count` 가 **0** 이었다. 서버는 쿠키를 정확히 내려보내고 있었다.
+
+```text
+Set-Cookie: refreshToken=…; Path=/api/auth/refresh; Max-Age=1209600; …; HttpOnly; SameSite=Lax
+```
+
+원인은 .NET Framework `CookieContainer` 의 규칙이다. **`Set-Cookie` 의 `Path` 가 요청 URI 경로의 접두사가 아니면 거부한다.**
+
+```text
+요청 경로    /api/auth/login
+쿠키 Path    /api/auth/refresh     ← login 의 접두사가 아니다 → 거부
+```
+
+옛 규칙(RFC 2109)이고 **브라우저는 이 검사를 하지 않는다** — RFC 6265 가 이 제약을 명시적으로 없앴다. 그래서 브라우저·Swagger·curl 에서는 3-1 부터 멀쩡히 동작했고 PowerShell 에서만 사라졌다. `Invoke-RestMethod` 는 이 거부를 **조용히 삼켜** 변수만 `null` 이 된다.
+
+- **2단계에서 쿠키 `Path` 를 좁힌 설계가 틀린 것이 아니라, 클라이언트마다 쿠키 규칙 해석이 다르다는 것이 드러났다.** "브라우저에서 되니까 된다"는 HTTP 클라이언트 전반에 대해 참이 아니다 — Part B 에서 axios 로 붙일 때 같은 종류를 또 만난다
+- 우회: 로그인 응답의 `Set-Cookie` 를 직접 파싱해 `WebRequestSession` 에 `Cookie` 객체로 심는다. **한 번 심고 나면 이후 회전은 자동으로 갱신된다** — refresh 요청의 경로는 `/api/auth/refresh` 라서 위 규칙에 걸리지 않는다
+- Swagger UI 로 C-3 를 끝까지 할 수 없는 별개의 이유도 있다. `OpenApiConfig` 에 `SecurityScheme` 이 없어 **Authorize 버튼이 없고**, 보호 API 를 토큰으로 호출할 방법이 UI 에 없다 (TODO, 3-3-C 범위 밖)
+
+#### 밟은 것 — 검증을 여러 호출로 나눴다가 `$A1` 이 통째로 비었다
+
+첫 C-3 시도에서 `[4] refresh` 가 401 이었다. 앱이 아니라 실행 방식 문제였다 — 쉘 세션이 호출 간에 유지되지 않아 `$A1` / `$S` 가 `null` 이 됐고, 그래서 `[3]` 의 401 은 "만료된 토큰이 거절된 것"이 아니라 **"토큰을 아예 안 보낸 것"** 이었다.
+
+특정한 단서는 `A1 -eq A2 → True` 한 줄이다. 서로 다른 시점의 두 토큰이 같을 리 없으니 둘 다 null 이라는 뜻이다(바로 위 "같은 초" 성질 때문에 이 추론에 단서가 하나 더 필요했다). 성공 회차에서는 같은 줄이 `False` 다.
+
+**3-4 회귀 때 `$T` 가 비어 `(token: false)` 가 나왔던 것과 정확히 같은 함정이다.** 그때 회귀 표에 "헤더 없음" 줄을 넣어둔 이유가 이것이고, 이번엔 그 줄 없이 돌려서 한 번 속았다.
+
+#### 검증 기록 — C-3 전체 시나리오 (PowerShell, `c3test01` user 29, 2026-09-21 15:08~15:10)
+
+`jwt.access-token-expiration` 을 임시로 `1m` 로 낮추고 재기동했다. **한 세션 안에서 연속으로** 수행했다.
+
+```text
+[1] login         200  R1=syVwAknK  {"sub":"29","iat":…933,"exp":…993}   ← 수명 60초
+[2] projects A1   200
+      ─ 70초 대기 ─
+[3] projects A1   401   ★ 만료
+[4] refresh       200  R2=TjwWv-go  {"sub":"29","iat":…1003,"exp":…1063}
+      A1 -eq A2 ?  False           새 토큰, exp 가 갱신 시점 기준으로 재계산
+[5] projects A2   200   ★ 재시도 성공
+[6] refresh R1    401   already used
+[7] refresh none  401   cookie missing
+```
+
+```text
+ id | family_id   | created_at   | used_at
+ 63 | 5a6b6e37…   | 15:08:53     | 15:10:03.143186
+ 64 | 5a6b6e37…   | 15:10:03.143186 | (NULL)
+```
+
+- **`[2] 200 → [3] 401 → [4] 200 → [5] 200` 이 끊김 없이 한 흐름에서 나왔다.** 2026-08-21 에 Refresh Token 을 Access Token 바로 뒤가 아니라 **검증 필터 뒤로 미룬 결정이 여기서 회수된다** — 필터가 없었다면 `[3]` 이 200 이라 나머지 세 줄이 아무것도 증명하지 못했다
+- 갱신 1회 = 새 행 1개, family 동일, `used_at = created_at` (`@Transactional` 유지)
+- 검증 후 `access-token-expiration` 을 `30m` 으로 복구하고 `git diff` 가 비어 있는 것을 확인했다
+
+#### 정리 — Swagger 설명 (3-3-C)
+
+`summary` 를 3-3-C 로 바꾸고 새 Access Token 이 `data.accessToken` 으로 내려가는 것, 로그인 응답과 같은 `TokenResponse` 인 것을 적었다. "data 는 null" 문단을 걷어냈다.
+
+이번 단계에서 밟은 두 가지도 설명에 넣었다 — **같은 초에 발급하면 토큰 문자열이 같아진다**(정상), **브라우저가 아닌 클라이언트는 `Path` 불일치로 쿠키를 버릴 수 있다**(서버가 아니라 클라이언트를 먼저 의심한다). 범위로는 재사용 탐지 부재(4단계)와 로그아웃 부재(5단계)를 남겼다.
+
+#### 3-3-C 완료 (2026-09-21)
+
+```text
+RotateResult + rotate() 반환형 확장        ✅
+UserService.reissue()                       ✅ login 과 대칭, @Transactional 없음
+TokenResponse / TokenResult rename          ✅
+AuthController 의 RefreshTokenService 제거   ✅ 계층 결정이 코드로 확인됨
+전체 시나리오 회귀                           ✅ 만료 → 401 → 갱신 → 재시도
+Swagger 설명                                 ✅
+```
+
+**3단계(회전)가 끝났다.** `Refresh Token (HttpOnly Cookie) + 로그아웃` 항목 자체는 아직 완료가 아니다 — 4단계(재사용 탐지)와 5단계(로그아웃)가 남아 있다.
+
+다음은 **4단계 — 재사용 탐지.** 검증 기준은 3-3-B 기록에 이미 남겨둔 그 줄이다: 옛 쿠키를 재사용한 뒤 **현재 쿠키가 200 이던 것이 401 로 바뀌어야 한다.** 지금은 재사용을 거절만 하고 family 를 죽이지 않는다.
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 

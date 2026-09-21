@@ -2,6 +2,7 @@ package com.jiralite.backend.service;
 
 import com.jiralite.backend.config.AuthProperties;
 import com.jiralite.backend.domain.RefreshToken;
+import com.jiralite.backend.dto.RotateResult;
 import com.jiralite.backend.exception.InvalidRefreshTokenException;
 import com.jiralite.backend.mapper.RefreshTokenMapper;
 import com.jiralite.backend.security.RefreshTokenProvider;
@@ -76,10 +77,13 @@ public class RefreshTokenService {
     }
 
     @Transactional
-    public String rotate(String rawToken) {
-        RefreshToken refreshToken = findLiving(rawToken);
-        markUsed(refreshToken.getId());
+    public RotateResult rotate(String rawToken) {
+        RefreshToken row = findLiving(rawToken);
+        markUsed(row.getId());
 
-        return issue(refreshToken.getUserId(), refreshToken.getFamilyId());
+        String newRawToken = issue(row.getUserId(), row.getFamilyId());
+        Long userId = row.getUserId();
+
+        return new RotateResult(newRawToken, userId);
     }
 }

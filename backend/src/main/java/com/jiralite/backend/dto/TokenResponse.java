@@ -7,11 +7,11 @@ import lombok.Getter;
 
 @Getter
 @Builder
-public class LoginResponse {
+public class TokenResponse {
     private String accessToken;
 
-    public static LoginResponse of(String accessToken) {
-        return LoginResponse.builder()
+    public static TokenResponse of(String accessToken) {
+        return TokenResponse.builder()
                 .accessToken(accessToken)
                 .build();
     }

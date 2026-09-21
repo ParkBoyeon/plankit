@@ -110,14 +110,14 @@ public class UserService {
      * @param loginRequest
      * @return
      */
-    public LoginResult login(LoginRequest loginRequest) {
+    public TokenResult login(LoginRequest loginRequest) {
         String loginId = normalizeLoginId(loginRequest.getLoginId());
         User user = validateCredentials(loginId, loginRequest.getPassword());
 
         String accessToken  = jwtTokenProvider.createAccessToken(user.getId());
         String refreshToken = refreshTokenService.issue(user.getId());
 
-        return new LoginResult(accessToken, refreshToken);
+        return new TokenResult(accessToken, refreshToken);
     }
 
     /**
@@ -128,6 +128,13 @@ public class UserService {
         return userMapper.findAll().stream()
                 .map(UserResponse::from)
                 .toList();
+    }
+
+    public TokenResult reissue(String rawToken) {
+        RotateResult result = refreshTokenService.rotate(rawToken);
+        String accessToken = jwtTokenProvider.createAccessToken(result.userId());
+
+        return new TokenResult(accessToken, result.rawToken());
     }
 
 

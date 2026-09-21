@@ -20,6 +20,7 @@ public class RefreshTokenService {
     private final RefreshTokenMapper refreshTokenMapper;
     private final RefreshTokenProvider refreshTokenProvider;
     private final AuthProperties authProperties;
+    private final RefreshTokenRevocationService refreshTokenRevocationService;
 
     public String issue(Long userId) {
         UUID familyId = UUID.randomUUID();
@@ -59,6 +60,7 @@ public class RefreshTokenService {
         } else if (refreshToken.getRevokedAt() != null) {
             throw new InvalidRefreshTokenException("revoked");
         } else if (refreshToken.getUsedAt() != null) {
+            refreshTokenRevocationService.revokeFamily(refreshToken.getFamilyId());
             throw new InvalidRefreshTokenException("already used");
         } else if (refreshToken.isExpired()) {
             throw new InvalidRefreshTokenException("expired");

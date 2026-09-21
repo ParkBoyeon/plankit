@@ -4,6 +4,8 @@ import com.jiralite.backend.domain.RefreshToken;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.UUID;
+
 @Mapper
 public interface RefreshTokenMapper {
     void insert(
@@ -14,4 +16,6 @@ public interface RefreshTokenMapper {
     RefreshToken findByTokenHash(@Param("tokenHash") String tokenHash);
 
     int markUsed(@Param("id") Long id);
+
+    int revokeFamily(@Param("familyId") UUID familyId);
 }

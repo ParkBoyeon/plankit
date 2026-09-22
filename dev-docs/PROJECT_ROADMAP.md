@@ -201,6 +201,18 @@ Jira Lite 마무리 (Kanban / Dashboard / UX / Tag / Checklist / Activity)
                   - §3.6 은 Ingress 다중 라우팅 / Resource Limit / HPA / 여러 Application 관리 등 확장에 집중한다
 ```
 
+**2026-09-22 — Phase 3 에 Project 멤버십을 추가 (범위 확대, 사용자 결정)**
+
+```text
+무엇을 바꿨는가   Phase 3 필터의 Assignee 를 구현하기 위해 Project 멤버십(project_members)과 tasks.assignee_id 를 도입
+                  접근 규칙: 읽기 = ADMIN / 소유자 / 멤버, 관리(수정·삭제·멤버 관리) = ADMIN / 소유자
+왜 바꿨는가       Phase 2-A 구조(소유자만 접근)에서는 담당자가 될 수 있는 사람이 소유자 본인뿐이라 Assignee 필터가 의미가 없다
+바꾸지 않았다면   Assignee 를 제외하거나, 항상 소유자 본인인 형식적 컬럼만 두었을 것
+이후 계획에 미친 영향
+                  - Phase 4 Integration Test 대상에 멤버 권한(읽기 가능 / 관리 불가 403 / 제거 시 담당 해제)이 추가된다
+                  - 역할 세분화(멤버별 권한, 초대 수락 흐름 등)는 이번 범위에 넣지 않았다
+```
+
 ## 3. 프로젝트별 상세
 
 ### 3.1 Jira Lite (핵심 Backend 범위)
@@ -914,6 +926,7 @@ Project / Task의 기본 CRUD는 초기 구축에서 이미 동작한다. 이 Ph
 - Project와 Task의 관계
 - 상태(Status) 변경 API
 - 기존 CRUD에 Ownership / Role 적용 여부 점검
+- Project 멤버십 (Assignee 의 전제, §2 조정 기록 2026-09-22) — 읽기는 멤버까지, 관리는 소유자만
 
 **검색**
 

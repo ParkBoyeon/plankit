@@ -42,23 +42,149 @@ Phase 1 — Backend 기반 (완료, 2026-08-14 전환)
 Phase 3 범위. Tag / Checklist 등 부가 기능은 Part B 로 미룬다.
 
 ```text
-핵심 CRUD 점검 (Ownership / Role 적용)     ⏳  Phase 2-A 에서 Project / Task 전체에 적용됨 — 점검만 남음
+핵심 CRUD 점검 (Ownership / Role 적용)     ✅  멤버십 도입에 맞춰 읽기 / 관리 두 등급으로 재정리
   ↓
-상태(Status) 변경 API                      ⏳
+Project 멤버십 (V6)                        ✅  범위 확대 — Assignee 의 전제 (로드맵 §2 조정 기록)
   ↓
-검색 — 제목 / 설명                          ⏳
+상태(Status) 변경 API                      ✅  PATCH /api/tasks/{id}/status
   ↓
-필터 — Status / Priority / Project / Due Date / Created Date   ⏳
-       Assignee                             ❓ 스키마에 담당자 개념이 없음 — 범위 결정 필요
+검색 — 제목 / 설명                          ✅
   ↓
-정렬 — Created At / Priority / Due Date     ⏳
-       Updated At                           ⏳ updated_at 컬럼 없음 — V6 필요
+필터 — Status / Priority / Project / Assignee / Due Date / Created Date   ✅
+  ↓
+정렬 — Created At / Updated At(V7) / Priority / Due Date                  ✅
 ```
 
-**로드맵과 현재 스키마의 차이 (2026-09-22 확인)**
+**Phase 3 의 모든 항목이 완료됐다 (2026-09-22).** 아래 "Phase 3 기록" 참조. **Phase 4 로의 전환은 사용자 승인 후에 한다.**
 
-- **Assignee** — `tasks` 에 담당자 컬럼이 없다. 게다가 현재 구조는 Project 소유자 한 명만 접근 가능해 멤버십 없이 Assignee 를 두면 사실상 항상 소유자 본인이다. 멤버십 도입(범위 확대) / 이번 Phase 제외 / 보류 중 사용자 결정이 필요하다
-- **Updated At** — `updated_at` 컬럼이 없다. V6 migration 으로 추가한다
+## Phase 3 기록
+
+### 결정 — Assignee: 멤버십까지 도입 (2026-09-22, 사용자 결정)
+
+Phase 2-A 구조(소유자만 접근)에서는 담당자가 될 수 있는 사람이 소유자 본인뿐이다. 선택지는 제외 / 멤버십 도입 / 형식적 컬럼이었고 **멤버십 도입**을 택했다. 로드맵 §2 조정 기록에 범위 확대로 남겼다.
+
+### 설계 — 멤버십과 접근 규칙
+
+```text
+참여자(participant) = 소유자(projects.owner_id) ∪ 멤버(project_members)
+
+읽기 (findReadableOrThrow)     ADMIN / 소유자 / 멤버   — 아니면 404 (존재를 알려주지 않음)
+관리 (findManageableOrThrow)   ADMIN / 소유자          — 읽기 불가면 404, 읽기만 가능(멤버)이면 403 PROJECT_FORBIDDEN
+
+Project  조회 = 읽기 / 수정·삭제 = 관리
+멤버     목록 = 읽기 / 추가·제거 = 관리
+Task     모든 동작 = 부모 Project 읽기 (참여자는 Task 를 만들고 고치고 지울 수 있다)
+```
+
+- **소유자는 `project_members` 에 넣지 않는다.** 소유자의 단일 진실은 `projects.owner_id` 다. 두 곳에 두면 소유자 변경 시 두 곳을 맞춰야 한다. 그래서 소유자를 멤버로 추가하려 하면 409, 소유자 id 로 제거하면 멱등 200(변화 없음)
+- **멤버에게 403, 비참여자에게 404.** Phase 2-A 의 "남의 것은 404" 는 존재를 숨기기 위해서였다. 멤버는 이미 존재를 알고 있으므로 숨길 이유가 없고, 404 를 주면 "보이는데 없다고 한다" 는 모순이 생긴다
+- **초대는 로그인 아이디로.** 사용자는 서로의 내부 id 를 모른다. 회원가입과 같은 정규화(소문자)를 거친다. 없는 아이디는 404 `USER_NOT_FOUND`
+- **중복 추가는 확인 + PK.** 확인과 INSERT 사이의 동시 요청은 `PRIMARY KEY (project_id, user_id)` 가 막고, `DuplicateKeyException` 을 같은 409 로 바꾼다
+- **담당자는 참여자만.** 대상 Project(수정이면 옮겨 간 뒤의 Project) 기준으로 검사한다. ADMIN 도 참여자가 아니면 담당자가 될 수 없다. DB 제약으로 표현하려면 소유자와 멤버를 한 테이블에 모아야 해 서비스에서 검사한다
+- **멤버 제거 = 멤버 행 삭제 + 그 Project 에서 맡던 Task 담당 해제, 한 트랜잭션.** 한쪽만 반영되면 "참여자가 아닌 담당자" 가 남는다. 멤버가 아니면(0 행) 담당 해제도 하지 않는다 — 소유자 id 가 넘어왔을 때 소유자의 담당이 풀리지 않게
+
+### 설계 — 검색 / 필터 / 정렬 (`GET /api/tasks`)
+
+- **조건은 전부 선택, AND 결합.** MyBatis `<where>` + `<if>`. 조건이 없으면 기존 목록과 같다(하위 호환)
+- **조회자 정보는 검색 조건 객체에 싣지 않는다.** `TaskSearchCondition` 은 `@ModelAttribute` 로 바인딩되므로 setter 가 있는 필드는 전부 클라이언트가 채울 수 있다. 여기에 `admin` / `viewerId` 를 두면 `?admin=true` 로 전체를 볼 수 있다. `TaskMapper.search(c, viewerId, admin)` 의 별도 파라미터로만 넘긴다. 검증에서 `?admin=true&viewerId=소유자` 를 붙여도 자기 Task 만 나오는 것을 확인했다
+- **기본값이 제한 쪽이다.** `admin` 이 false 면 참여 Project 로 제한한다. Phase 2-A 에서 "ownerId 가 null 이면 전체" 를 피한 것과 같은 기준 — 실수가 전체 노출이 아니라 빈 결과가 되게 한다
+- **정렬은 `${}` 없이 `<choose>` 화이트리스트.** `ORDER BY` 의 컬럼과 방향은 값이 아니라 식별자라 `#{}` 바인딩이 안 되고, 그래서 `${sort}` 를 쓰고 싶어지는 자리다. 그게 SQL injection 의 전형적인 지점이다. `TaskSortField` / `SortDirection` enum 밖의 값은 바인딩 단계에서 400 이 되고, SQL 에는 문자열이 들어가지 않는다
+- **Priority 정렬은 의미 순서.** VARCHAR 라 문자열 정렬하면 `HIGH < LOW < MEDIUM` 이 된다. `CASE` 로 LOW 1 / MEDIUM 2 / HIGH 3
+- **Due Date 정렬은 `NULLS LAST`.** 마감일 없는 Task 는 방향과 무관하게 뒤로
+- **동률은 `T.ID` 로.** 같은 정렬 값끼리 순서가 요청마다 바뀌지 않게 한다. Phase 4 Pagination 에서 페이지 경계가 흔들리지 않게 하는 전제
+- **키워드는 `ILIKE` + 이스케이프.** 사용자가 입력한 `%` `_` `\` 는 와일드카드가 아니라 글자다(`ESCAPE '\'`). 공백만 있으면 조건을 적용하지 않는다. `LIKE '%…%'` 는 인덱스를 못 탄다 — 데이터가 커지면 trigram 인덱스 / 전문 검색을 검토한다(이번 범위 밖)
+- **날짜 범위는 양 끝 포함.** `createdTo` 는 "그날 끝까지" 라 `< createdTo + 1일` 로 비교한다. from > to 는 `@AssertTrue` 로 400
+- **참여하지 않은 `projectId` 로 거르면 빈 목록.** 404 가 아니다 — 목록 필터는 "보이는 것 중에서" 거르는 것이다
+- **바인딩 실패 메시지를 고정 문구로.** `?status=FOO` 의 기본 메시지는 변환기 내부 문구와 클래스명을 담는다. `GlobalExceptionHandler` 에서 `isBindingFailure()` 면 "허용되지 않는 값입니다." 로 바꾼다
+
+### 설계 — 상태 변경 / updated_at
+
+- `PATCH /api/tasks/{id}/status` — 상태 한 필드만. PUT 은 전체를 보내야 해서, 화면이 모르는 필드(예: 새로 생긴 `assigneeId`)를 덮어쓸 수 있다. 프론트 `changeStatus` 도 PATCH 로 바꿨다
+- `updated_at` (V7) — 기존 행은 `created_at` 으로 백필. 값은 SQL `NOW()` 로만 채운다(`update` / `updateStatus` / `clearAssignee`). V4 의 만료 판단과 같은 기준 — 애플리케이션 시계와 DB 시계를 섞지 않는다
+
+### 스키마 (V6 / V7)
+
+```text
+V6  project_members (project_id FK ON DELETE CASCADE, user_id FK, created_at, PK(project_id, user_id))
+    idx_project_members_user_id    "내가 멤버인 Project" 조회
+    tasks.assignee_id (FK users, NULL 허용) + idx_tasks_assignee_id
+    idx_tasks_project_id           V1 부터 없던 인덱스. Project 필터 / 접근 JOIN 이 모두 project_id 로 거른다
+V7  tasks.updated_at (백필 → NOT NULL → DEFAULT NOW())
+```
+
+`ON DELETE CASCADE` 는 `project_members` 에만 — Project 를 지우면 멤버 관계도 의미가 없다. 사용자 삭제(`users`) 쪽은 지정하지 않았다(V5 와 같은 판단).
+
+### 추가 / 변경된 API
+
+```text
+GET    /api/projects/{id}/members           참여자 목록 (OWNER 먼저, MEMBER 참여 순)   읽기
+POST   /api/projects/{id}/members           { loginId }                               관리
+DELETE /api/projects/{id}/members/{userId}  멱등, 담당 해제 포함                        관리
+PATCH  /api/tasks/{id}/status               { status }
+GET    /api/tasks                           ?keyword&status&priority&projectId&assigneeId
+                                            &dueFrom&dueTo&createdFrom&createdTo&sort&direction
+TaskRequest / TaskResponse  + assigneeId (+ updatedAt)
+ProjectResponse             + ownerId (내가 관리할 수 있는지 화면이 판단할 근거)
+```
+
+새 오류 코드: `PROJECT_FORBIDDEN` 403 / `USER_NOT_FOUND` 404 / `MEMBER_ALREADY_EXISTS` 409 / `INVALID_ASSIGNEE` 400.
+
+### 검증 기록 (2026-09-22 15:44, curl — 소유자 O / 멤버 M / 외부인 X / ADMIN, ADMIN 은 테스트 계정을 psql 로 승격)
+
+```text
+Flyway                       V6, V7 적용 (now at version v7)
+멤버 관리
+  O 가 M 추가(대문자 아이디)     200 (정규화)
+  중복 / 소유자 본인 추가        409 / 409
+  없는 아이디                   404 USER_NOT_FOUND
+  M 이 멤버 추가                403 PROJECT_FORBIDDEN
+  X 가 P1 에 추가               404 PROJECT_NOT_FOUND
+  참여자 목록 (M / X)            OWNER, MEMBER / 404
+멤버의 Project 접근
+  M  GET / PUT / DELETE P1      200 / 403 / 403
+  목록에 P1 (M / X)              있음 / 없음
+Task / 담당자
+  M 이 T1 생성(담당 M)            200
+  담당 = X(비참여자)              400 INVALID_ASSIGNEE
+  X GET T1 / M GET T2            404 / 200
+검색 / 필터 (O, P1)
+  기본                          T4 T3 T2 T1 (created DESC)
+  keyword=login                 T4(LOGIN) T1(login) — 대소문자 무시
+  keyword=50% / % / _           T3 만 — 글자로 취급 (이스케이프 없으면 % 는 전체와 일치)
+  keyword=공백                   전체 (조건 미적용)
+  status / priority / assignee / due 범위 / created 오늘 / createdTo=어제 / 남의 projectId / status+priority
+                                각각 기대 결과, 어제·남의 것은 빈 목록
+정렬
+  PRIORITY DESC / ASC           HIGH→LOW / LOW→HIGH (의미 순서)
+  DUE_DATE ASC / DESC           마감 없는 T3 가 양쪽 모두 맨 뒤
+  sort=FOO / sort=ID; DROP ...  400, field=sort "허용되지 않는 값입니다."
+  status=FOO / dueFrom=abc      400 (고정 문구) / dueFrom>dueTo 400
+조회자 위조  X 가 ?admin=true&viewerId=O    자기 TX 만
+상태 변경
+  M 이 T2 → DONE                200, updated_at > created_at, 다른 필드 그대로
+  X 가 변경 / status=FOO / 누락   404 / 400 / 400
+  UPDATED_AT DESC 첫 번째        T2
+멤버 제거
+  O 가 M 제거                   200, T1 담당 39 → null, M 은 P1 / T1 모두 404, M 검색 0 건
+  다시 제거 / 소유자 id 제거      200 / 200, 소유자 담당 유지
+ADMIN
+  검색 결과 = DB 전체 6 건, 참여자 목록 200, PUT P1 200(소유자 유지), 멤버 추가 200
+  ADMIN 을 담당자로(비참여)       400 INVALID_ASSIGNEE
+회귀  토큰 없음 401 / auto-mapping 경고 0 / gradlew test 통과 / 프론트 type-check 통과
+```
+
+검증 스크립트의 "ADMIN 검색에 T1·TX 모두?" 항목이 처음에 `grep -c`(줄 수)로 세어 한 줄짜리 JSON 에서 항상 1 이 나왔다 — **검증이 아니었다.** `grep -o | wc -l` 로 다시 세어 ADMIN 결과 6 건 = DB 6 건, O 결과에 TX 0 건을 확인했다.
+
+### 남긴 것 (이번 범위 밖)
+
+- 검색 성능 — `ILIKE '%…%'` 는 인덱스를 못 탄다. trigram / 전문 검색은 데이터가 커졌을 때 측정 후 검토
+- 확인 후 쓰기 사이의 경합 — 담당자 검사 직후 그 사람이 멤버에서 제거되면 참여자가 아닌 담당자가 한 건 남을 수 있다. 빈도가 낮아 이번에는 두지 않았다. 막으려면 검사 + INSERT 를 한 트랜잭션에 두고 멤버 행을 잠가야 한다
+- 멤버 스스로 나가기, 초대 수락 흐름, 멤버별 권한 세분화
+- Pagination / 테스트 코드 고정 — Phase 4
+
+### 완료 판단 — Phase 3 (2026-09-22)
+
+로드맵 §4-A Phase 3 의 핵심 CRUD 점검 / 상태 변경 API / 검색 / 필터 6종 / 정렬 4종이 모두 구현되고 실제 요청으로 검증됐다. "모든 신규 API 가 처음부터 Ownership / Role 규칙을 포함한다" 도 멤버 API · 검색 · 상태 변경 모두 충족한다. **Phase 3 은 완료 조건을 충족했다고 판단한다. Phase 4 전환은 사용자 승인 후에 한다.**
 
 ## Phase 2 기록 (완료, 2026-09-22)
 
@@ -3416,7 +3542,7 @@ Backend 기반          ✅ 완료
   ↓
 인증 / 인가          ✅ 완료 (2026-09-22)
   ↓
-Task 핵심 CRUD / Search / Filter / Sort   ← 현재 Phase
+Task 핵심 CRUD / Search / Filter / Sort   ← 현재 Phase (완료, 전환 대기)
   ↓
 Pagination
   ↓

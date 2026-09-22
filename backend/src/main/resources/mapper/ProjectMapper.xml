@@ -17,19 +17,24 @@
         ORDER BY START_DATE, END_DATE, CREATED_AT
     </select>
 
-    <select id="findAllByOwnerId" resultType="Project">
+    <!-- 소유하거나 멤버인 Project. ADMIN 의 전체 조회는 findAll 로 분리한다 -->
+    <select id="findAllAccessibleBy" resultType="Project">
         SELECT
-            ID
-            , NAME
-            , DESCRIPTION
-            , STATUS
-            , START_DATE
-            , END_DATE
-            , CREATED_AT
-            , OWNER_ID
-        FROM PROJECTS
-        WHERE OWNER_ID = #{ownerId}
-        ORDER BY START_DATE, END_DATE, CREATED_AT
+            P.ID
+            , P.NAME
+            , P.DESCRIPTION
+            , P.STATUS
+            , P.START_DATE
+            , P.END_DATE
+            , P.CREATED_AT
+            , P.OWNER_ID
+        FROM PROJECTS P
+        WHERE P.OWNER_ID = #{userId}
+           OR EXISTS (
+                SELECT 1 FROM PROJECT_MEMBERS M
+                WHERE M.PROJECT_ID = P.ID AND M.USER_ID = #{userId}
+           )
+        ORDER BY P.START_DATE, P.END_DATE, P.CREATED_AT
     </select>
 
     <select id="findById" resultType="Project">

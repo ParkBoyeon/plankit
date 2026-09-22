@@ -26,6 +26,8 @@ public class TaskRequest {
     @NotNull
     private Priority priority;
     private LocalDate dueDate;
+    // 선택. PUT 이므로 null 을 보내면 담당자가 해제된다. 대상 Project 의 참여자만 가능하다.
+    private Long assigneeId;
 
     public Task toDomain() {
         Task task = new Task();
@@ -35,6 +37,7 @@ public class TaskRequest {
         task.setStatus(status);
         task.setPriority(priority);
         task.setDueDate(dueDate);
+        task.setAssigneeId(assigneeId);
 
         return task;
     }

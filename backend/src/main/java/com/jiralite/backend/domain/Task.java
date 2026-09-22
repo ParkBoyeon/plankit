@@ -16,5 +16,7 @@ public class Task {
     private TaskStatus status;
     private Priority priority;
     private LocalDate dueDate;
+    private Long assigneeId;
     private LocalDateTime createdAt;
+    private LocalDateTime updatedAt;
 }

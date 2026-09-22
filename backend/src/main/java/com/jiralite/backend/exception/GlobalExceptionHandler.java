@@ -54,11 +54,71 @@ public class GlobalExceptionHandler {
 
     }
 
+    @ExceptionHandler(ProjectForbiddenException.class)
+    public ResponseEntity<ApiResponse<Void>> handleProjectForbidden(ProjectForbiddenException e) {
+        ErrorResponse response = ErrorResponse.of(
+                "PROJECT_FORBIDDEN",
+                "프로젝트를 관리할 권한이 없습니다."
+        );
+
+        log.warn("Project forbidden: {}", e.getMessage());
+
+        return ResponseEntity
+                .status(HttpStatus.FORBIDDEN)
+                .body(ApiResponse.error(response));
+    }
+
+    @ExceptionHandler(UserNotFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleUserNotFound(UserNotFoundException e) {
+        ErrorResponse response = ErrorResponse.of(
+                "USER_NOT_FOUND",
+                "사용자를 찾을 수 없습니다."
+        );
+
+        log.warn("User not found: {}", e.getMessage());
+
+        return ResponseEntity
+                .status(HttpStatus.NOT_FOUND)
+                .body(ApiResponse.error(response));
+    }
+
+    @ExceptionHandler(ProjectMemberAlreadyExistsException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMemberAlreadyExists(ProjectMemberAlreadyExistsException e) {
+        ErrorResponse response = ErrorResponse.of(
+                "MEMBER_ALREADY_EXISTS",
+                "이미 프로젝트에 참여 중인 사용자입니다."
+        );
+
+        log.warn("Member already exists: {}", e.getMessage());
+
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(ApiResponse.error(response));
+    }
+
+    @ExceptionHandler(InvalidAssigneeException.class)
+    public ResponseEntity<ApiResponse<Void>> handleInvalidAssignee(InvalidAssigneeException e) {
+        ErrorResponse response = ErrorResponse.of(
+                "INVALID_ASSIGNEE",
+                "담당자는 프로젝트 참여자여야 합니다."
+        );
+
+        log.warn("Invalid assignee: {}", e.getMessage());
+
+        return ResponseEntity
+                .status(HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.error(response));
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Void>> handleValidationFailed(MethodArgumentNotValidException e){
 
+        // 바인딩 실패(예: ?status=FOO, ?dueFrom=abc)의 기본 메시지는 변환기 내부 문구와 클래스명을 담는다.
+        // 그대로 내보내지 않고 고정 문구로 바꾼다.
         List<ValidationError> fields = e.getBindingResult().getFieldErrors().stream()
-                .map(fe -> new ValidationError(fe.getField(), fe.getDefaultMessage()))
+                .map(fe -> new ValidationError(
+                        fe.getField(),
+                        fe.isBindingFailure() ? "허용되지 않는 값입니다." : fe.getDefaultMessage()))
                 .toList();
 
         ErrorResponse response = ErrorResponse.of(

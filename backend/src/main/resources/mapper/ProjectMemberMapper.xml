@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.jiralite.backend.mapper.ProjectMemberMapper">
+
+    <insert id="insert">
+        INSERT INTO PROJECT_MEMBERS (PROJECT_ID, USER_ID)
+        VALUES (#{projectId}, #{userId})
+    </insert>
+
+    <delete id="delete">
+        DELETE FROM PROJECT_MEMBERS
+        WHERE PROJECT_ID = #{projectId} AND USER_ID = #{userId}
+    </delete>
+
+    <select id="existsMember" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM PROJECT_MEMBERS
+            WHERE PROJECT_ID = #{projectId} AND USER_ID = #{userId}
+        )
+    </select>
+
+    <select id="isParticipant" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM PROJECTS
+            WHERE ID = #{projectId} AND OWNER_ID = #{userId}
+        ) OR EXISTS (
+            SELECT 1 FROM PROJECT_MEMBERS
+            WHERE PROJECT_ID = #{projectId} AND USER_ID = #{userId}
+        )
+    </select>
+
+    <!-- 소유자를 먼저, 멤버는 참여 순. SORT_KEY 는 정렬에만 쓰고 결과 컬럼에서 뺀다(자동 매핑 경고 방지) -->
+    <select id="findParticipants" resultType="ProjectMember">
+        SELECT X.USER_ID, X.LOGIN_ID, X.NAME, X.ROLE, X.JOINED_AT
+        FROM (
+            SELECT U.ID AS USER_ID, U.LOGIN_ID, U.NAME, 'OWNER' AS ROLE, P.CREATED_AT AS JOINED_AT, 0 AS SORT_KEY
+            FROM PROJECTS P
+            JOIN USERS U ON U.ID = P.OWNER_ID
+            WHERE P.ID = #{projectId}
+            UNION ALL
+            SELECT U.ID, U.LOGIN_ID, U.NAME, 'MEMBER', M.CREATED_AT, 1
+            FROM PROJECT_MEMBERS M
+            JOIN USERS U ON U.ID = M.USER_ID
+            WHERE M.PROJECT_ID = #{projectId}
+        ) X
+        ORDER BY X.SORT_KEY, X.JOINED_AT, X.USER_ID
+    </select>
+</mapper>

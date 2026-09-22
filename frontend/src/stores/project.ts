@@ -13,6 +13,7 @@ export interface Project {
   startDate: string
   endDate: string
   createdAt: string
+  ownerId?: number // 서버가 Access Token 기준으로 채운다. 생성 요청에는 보내지 않아도 된다
 }
 
 /**

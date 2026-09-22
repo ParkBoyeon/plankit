@@ -18,14 +18,15 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/projects")
 @RequiredArgsConstructor
-@Tag(name = "Project", description = "프로젝트 CRUD. 일반 사용자는 자기 소유 프로젝트만, ADMIN은 전체에 접근한다.")
+@Tag(name = "Project", description = "프로젝트 CRUD. 조회는 참여자(소유자 + 멤버), 수정 / 삭제는 소유자. ADMIN은 전체.")
 public class ProjectController {
     private final ProjectService projectService;
 
     @Operation(
             summary = "프로젝트 목록 조회",
             description = """
-                    일반 사용자는 자기 소유 프로젝트만, ADMIN은 전체 프로젝트를 받는다.
+                    일반 사용자는 소유하거나 멤버인 프로젝트만, ADMIN은 전체 프로젝트를 받는다.
+                    ownerId로 내가 소유자인지(수정 / 삭제 / 멤버 관리 가능 여부) 판단할 수 있다.
                     아직 정렬과 Pagination이 없다.
                     """
     )
@@ -38,7 +39,7 @@ public class ProjectController {
             summary = "프로젝트 단건 조회",
             description = """
                     존재하지 않는 id면 404 PROJECT_NOT_FOUND를 반환한다.
-                    다른 사용자의 프로젝트도 같은 404다 — 존재 여부를 알려주지 않기 위해서다. ADMIN은 전체 조회 가능.
+                    참여하지 않은 프로젝트도 같은 404다 — 존재 여부를 알려주지 않기 위해서다. 멤버와 ADMIN은 조회 가능.
                     """
     )
     @GetMapping("/{id}")
@@ -67,7 +68,9 @@ public class ProjectController {
     @Operation(
             summary = "프로젝트 수정",
             description = """
-                    전체 필드를 교체한다(PUT). 존재하지 않거나 다른 사용자의 프로젝트면 404.
+                    전체 필드를 교체한다(PUT). 소유자와 ADMIN만 가능하다.
+                    존재하지 않거나 참여하지 않은 프로젝트면 404, 멤버가 시도하면 403 PROJECT_FORBIDDEN
+                    (멤버는 이미 존재를 알고 있으므로 404로 숨기지 않는다).
                     소유자는 바뀌지 않는다. ADMIN이 수정해도 원래 소유자가 유지된다.
                     """
     )
@@ -84,8 +87,8 @@ public class ProjectController {
     @Operation(
             summary = "프로젝트 삭제",
             description = """
-                    존재하지 않거나 다른 사용자의 프로젝트면 404.
-                    소속 Task가 있으면 tasks.project_id의 FK 제약에 걸린다 (ON DELETE 미지정).
+                    소유자와 ADMIN만 가능하다. 존재하지 않거나 참여하지 않은 프로젝트면 404, 멤버가 시도하면 403.
+                    멤버 목록은 함께 삭제된다. 소속 Task가 있으면 tasks.project_id의 FK 제약에 걸린다 (ON DELETE 미지정).
                     """
     )
     @DeleteMapping("/{id}")

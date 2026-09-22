@@ -9,7 +9,7 @@ import java.util.List;
 public interface ProjectMapper {
     List<Project> findAll();
 
-    List<Project> findAllByOwnerId(Long ownerId);
+    List<Project> findAllAccessibleBy(Long userId);
 
     Project findById(Long id);
 

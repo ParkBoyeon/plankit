@@ -13,7 +13,9 @@ export interface Task {
   status: 'TODO' | 'DOING' | 'DONE'
   priority: 'LOW' | 'MEDIUM' | 'HIGH'
   dueDate: string
+  assigneeId?: number | null // 프로젝트 참여자(소유자 / 멤버)만 지정 가능
   createdAt: string
+  updatedAt?: string
 }
 
 /**
@@ -45,10 +47,10 @@ export const useTaskStore = defineStore('task', () => {
     await fetchTasks()
   }
 
+  // 상태만 바꾸는 전용 API. 전체 PUT 을 보내면 화면이 모르는 필드를 덮어쓸 수 있다.
   async function changeStatus(id: number, status: Task['status']) {
-    const task = tasks.value.find((t) => t.id === id)
-    if (!task) return
-    await updateTask({ ...task, status })
+    await api.patch(`/tasks/${id}/status`, { status })
+    await fetchTasks()
   }
 
   return { tasks, fetchTasks, addTask, updateTask, deleteTask, changeStatus }

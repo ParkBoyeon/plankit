@@ -70,7 +70,7 @@ Jira Lite는 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**
 - [ ] Phase 2 - 인증 / 인가 (Spring Security, JWT, Role, Ownership)
 - [ ] Phase 3 - Task 핵심 CRUD / 검색 / 필터 / 정렬
 - [ ] Phase 4 - Pagination / Integration Test (Testcontainers) / Docker
-- [ ] Phase 5 - CI/CD (GitLab CI/CD)
+- [ ] Phase 5 - CI/CD (Jenkins / Kubernetes / Argo CD)
 
 #### Part B — 전체 프로젝트 완료 후 Jira Lite 마무리
 

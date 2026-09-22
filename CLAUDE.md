@@ -453,10 +453,11 @@ JPA를 병행 도입하지 않는다.
 * Message Broker
 * Distributed Lock
 * API Gateway
-* Kubernetes
-* Argo CD
 
 "미래를 대비한다"는 이유만으로 위 기술을 선행 도입하지 않는다.
+
+Kubernetes / Argo CD / Jenkins는 로드맵에 따라 **Phase 5(CI/CD)에서 도입한다.**
+그 전 Phase에서 선행 도입하지 않는다.
 
 로드맵에 기술 도입 시점이나 선택이 명시되어 있지 않은 경우
 사용자 확인 없이 임의로 선택하지 않는다.

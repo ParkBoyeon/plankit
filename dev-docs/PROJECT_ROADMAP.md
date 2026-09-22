@@ -86,7 +86,7 @@ CURRENT_PHASE.md     새로 만든다        진행 상태는 프로젝트마다
 ```text
 Jira Lite (핵심 Backend 범위)
   ↓
-일반적인 웹 서비스 설계 / CI/CD
+일반적인 웹 서비스 설계 / CI/CD (Jenkins / Kubernetes / Argo CD)
   ↓
 Feature Flag Platform
   ↓
@@ -104,9 +104,9 @@ API Gateway
   ↓
 Traffic / Security / Rate Limiting / Timeout / Circuit Breaker
   ↓
-Kubernetes / Argo CD
+Kubernetes 확장
   ↓
-컨테이너 오케스트레이션 / GitOps 배포
+다중 서비스 오케스트레이션 / 스케일링
   ↓
 Observability
   ↓
@@ -149,8 +149,8 @@ Webhook
 Job Scheduler
   ↓  서비스가 여러 개가 되어 공통 진입점과 트래픽 제어가 필요하다
 API Gateway
-  ↓  서비스와 인스턴스가 늘어나 Docker Compose 수동 배포가 한계에 도달한다
-Kubernetes / Argo CD
+  ↓  서비스와 인스턴스가 늘어나 단일 서비스 기준 클러스터 구성으로는 롤아웃 / 스케일링 / 라우팅을 감당할 수 없다
+Kubernetes 확장
   ↓  전체 시스템에서 무슨 일이 일어나는지 알 수 없다
 Observability
   ↓  이제 같은 기능을 다르게 설계할 수 있다
@@ -170,6 +170,7 @@ Jira Lite 마무리 (Kanban / Dashboard / UX / Tag / Checklist / Activity)
 - 부하 테스트 / 장애 테스트 결과, 예상했던 문제가 실제로는 발생하지 않은 경우
 - 반대로 다음 단계에서 다루려던 문제가 이미 현재 단계에서 발생한 경우
 - 앞 단계의 검증이 끝나지 않아 다음 단계로 넘어가면 원인 분리가 불가능한 경우
+- 사용자가 학습 목적으로 명시적으로 결정한 경우
 
 조정할 때는 반드시 다음을 문서로 남긴다.
 
@@ -180,7 +181,25 @@ Jira Lite 마무리 (Kanban / Dashboard / UX / Tag / Checklist / Activity)
 이후 계획에 미친 영향
 ```
 
-단, "해보고 싶어서" 또는 "새 기술이 궁금해서"는 조정 사유가 되지 않는다. 조정의 근거는 항상 **실제 검증 결과**여야 한다.
+### 조정 기록
+
+**2026-09-22 — Kubernetes / Argo CD 를 Jira Lite Phase 5 로 당기고, CI 도구를 Jenkins 로 교체 (사용자 결정)**
+
+```text
+무엇을 바꿨는가   CI 도구: GitLab CI/CD → Jenkins (전 구간)
+                  CD: Jira Lite Phase 5 부터 Argo CD (GitOps) → Kubernetes
+                  Kubernetes 도입 시점: API Gateway 이후(§3.6) → Jira Lite Phase 5
+                  §3.6 은 "도입" 이 아니라 "다중 서비스 확장" 단계로 바뀜
+                  §2 의 "해보고 싶어서는 조정 사유가 되지 않는다" 규칙을 삭제
+왜 바꿨는가       써보고 싶어서 (사용자 결정)
+바꾸지 않았다면   Phase 5 는 GitLab CI/CD → Docker Compose 배포로 끝나고,
+                  Kubernetes / Argo CD 는 서비스가 여러 개가 된 뒤(API Gateway 이후) 처음 다뤘을 것
+이후 계획에 미친 영향
+                  - Phase 5 범위가 커진다 (클러스터 / manifest / GitOps 가 추가)
+                  - Helm / Kustomize 선택, 로컬 클러스터 종류, 이미지 레지스트리가 Phase 5 의 결정 사항이 된다
+                  - Feature Flag ~ API Gateway 프로젝트도 Jenkins → Argo CD → Kubernetes 파이프라인 위에서 배포한다
+                  - §3.6 은 Ingress 다중 라우팅 / Resource Limit / HPA / 여러 Application 관리 등 확장에 집중한다
+```
 
 ## 3. 프로젝트별 상세
 
@@ -217,7 +236,8 @@ Part B (전체 프로젝트 완료 후)
 - Structured Logging / Request ID
 - Integration Test / Testcontainers
 - Docker / Docker Compose
-- GitLab CI/CD
+- Jenkins (CI)
+- Kubernetes / Argo CD (CD, GitOps)
 
 기반 기술: REST API / Spring Boot / MyBatis / PostgreSQL / Transaction
 
@@ -238,7 +258,7 @@ Part A 기간에는 Backend를 검증할 수 있는 최소한의 화면만 유�
 **하지 않는 것**
 
 - Redis, Message Broker, Distributed Lock, API Gateway 등 이후 Phase의 인프라 선도입
-- Kubernetes, Argo CD — 서비스가 하나뿐인 단계에서는 도입하지 않는다. 배포는 Docker Compose와 GitLab CI/CD로 충분하다.
+- Kubernetes 확장 범위(HPA, 다중 서비스 Ingress 라우팅 등)의 선도입 — Phase 5에서는 단일 서비스 배포에 필요한 만큼만 구성한다
 - JPA와 MyBatis를 같은 코드베이스에서 억지로 병행
 
 **학습 이유**
@@ -250,7 +270,7 @@ Part A 기간에는 Backend를 검증할 수 있는 최소한의 화면만 유�
 - Testcontainers 기반 Integration Test로 인증/인가/Ownership/CRUD/검색/Pagination 검증
 - 401 / 403 / Ownership 위반 / ADMIN 접근을 각각 테스트로 고정
 - Docker Compose로 전체 환경이 한 번에 뜨는지 확인
-- GitLab CI/CD Pipeline에서 Build → Test → Image Push → Deploy → Smoke Test까지 통과
+- Jenkins Pipeline에서 Build → Test → Image Push → Manifest 갱신까지 통과하고, Argo CD Sync 후 Smoke Test 통과
 - 하나의 요청을 Request ID로 로그에서 추적할 수 있는지 확인
 
 **Part A 완료 기준**
@@ -477,7 +497,7 @@ Kubernetes Service / Ingress
   → 선택된 서비스의 어느 Pod로 보낼 것인가 (인스턴스 단위 트래픽 분산)
 ```
 
-Gateway가 개별 Pod 목록을 직접 관리하지 않는다. Gateway는 서비스 단위까지만 알고, 그 아래 분산은 Kubernetes Service에 위임한다. Kubernetes 도입 이전 단계에서도 이 경계를 지켜, 나중에 분산 책임만 걷어낼 수 있는 구조로 설계한다.
+Gateway가 개별 Pod 목록을 직접 관리하지 않는다. Gateway는 서비스 단위까지만 알고, 그 아래 분산은 Kubernetes Service에 위임한다. Kubernetes는 Jira Lite Phase 5부터 이미 있으므로 이 경계를 처음부터 지킨다.
 
 **학습 이유**
 
@@ -492,17 +512,17 @@ Gateway가 개별 Pod 목록을 직접 관리하지 않는다. Gateway는 서비
 
 **다음 연결**
 
-서비스가 여러 개, 인스턴스가 여러 개가 되면 Docker Compose 기반 수동 배포로는 롤아웃과 스케일링을 감당할 수 없다. 이것이 Kubernetes 도입의 출발점이다.
+서비스가 여러 개, 인스턴스가 여러 개가 되면 단일 서비스 기준으로 구성한 클러스터와 배포 구조로는 롤아웃, 스케일링, 서비스 간 라우팅을 감당할 수 없다. 이것이 Kubernetes 확장의 출발점이다.
 
-### 3.6 Kubernetes / Argo CD
+### 3.6 Kubernetes 확장
 
 **목표**
 
-> 여러 서비스를 선언적으로 배포하고, 배포 상태를 Git과 일치시킬 수 있다.
+> 여러 서비스를 선언적으로 배포하고, 배포 상태를 Git과 일치시킨 채로 스케일링할 수 있다.
 
-**도입 조건**
+**전제**
 
-Kubernetes는 **API Gateway 단계에서 서비스가 실제로 여러 개가 된 이후에** 도입한다. 단일 서비스를 Kubernetes에 올리기 위해 Kubernetes를 배우지 않는다.
+Kubernetes와 Argo CD는 **Jira Lite Phase 5에서 단일 서비스로 이미 도입했다** (§2 조정 기록 2026-09-22). 이 단계는 처음 배우는 단계가 아니라, **API Gateway 단계에서 서비스가 실제로 여러 개가 된 이후** 기존 클러스터와 GitOps 구조를 다중 서비스로 확장하는 단계다.
 
 ```text
 Git Repository (manifest)
@@ -515,27 +535,21 @@ Git Repository (manifest)
  Jira   Flag  Webhook  Worker
 ```
 
-**범위**
+**범위** (Phase 5에서 다룬 기본 요소 위에 추가하는 것)
 
-- Pod / Deployment / Service / Ingress
-- ConfigMap / Secret
+- 서비스별 Deployment / Service와 Ingress 기반 다중 서비스 라우팅
 - Resource Request / Limit
-- Liveness / Readiness Probe
 - Horizontal Pod Autoscaler
-- Rolling Update / Rollback
-- 매니페스트 관리: **Helm과 Kustomize 중 하나를 선택해서 구축한다.** 두 방식을 모두 구축하지 않고, 선택하지 않은 쪽은 비교 학습으로만 다루며 선택 이유를 ADR에 기록한다.
-- **Argo CD 기반 GitOps 배포**
-  - Git을 배포의 단일 진실 공급원(Single Source of Truth)으로 사용
-  - Sync / Auto Sync / Self-Heal
-  - Drift 감지
-  - 배포 이력과 Rollback
+- 여러 서비스의 Argo CD Application 관리 (서비스별 Sync / Rollback 분리)
+- 서비스 간 설정 / Secret 분리
+- 부하 상황에서의 Rolling Update
 
-**CI와 CD의 분리**
+기본 요소(Pod / Deployment / Service, ConfigMap / Secret, Probe, Rolling Update / Rollback, 매니페스트 관리 도구, Argo CD Sync / Self-Heal / Drift)는 Phase 5 범위다.
 
-GitLab CI/CD는 **빌드와 이미지 생성까지(CI)**, Argo CD는 **클러스터 반영(CD)** 을 담당한다.
+**CI와 CD의 분리** (Phase 5에서 확립한 구조를 그대로 유지)
 
 ```text
-GitLab CI/CD
+Jenkins
   build → test → image push → manifest 업데이트(commit)
         ↓
 Git Repository
@@ -545,19 +559,18 @@ Git Repository
   Kubernetes Cluster
 ```
 
-GitLab Runner가 클러스터에 직접 `kubectl apply` 하지 않는다. 배포 상태는 항상 Git에서 확인할 수 있어야 한다.
+Jenkins가 클러스터에 직접 `kubectl apply` 하지 않는다. 배포 상태는 항상 Git에서 확인할 수 있어야 한다.
 
 **학습 이유**
 
-Docker Compose는 단일 호스트 전제다. 서비스와 인스턴스가 늘어나면 배포 순서, 무중단 롤아웃, 장애 인스턴스 교체를 수동으로 감당할 수 없다. 또한 "지금 운영에 배포된 버전이 무엇인가"를 사람의 기억이 아니라 Git으로 답할 수 있어야 한다.
+서비스와 인스턴스가 늘어나면 서비스별 배포 순서, 무중단 롤아웃, 부하에 따른 스케일링, 서비스 간 라우팅을 단일 서비스 구성으로 감당할 수 없다.
 
 **검증 방법**
 
-- Rolling Update 중 요청이 실패하지 않는지 부하를 주면서 확인
-- Pod를 강제로 죽였을 때 자동 복구되는지 확인
-- Readiness Probe 실패 시 트래픽이 해당 Pod로 가지 않는지 확인
-- 클러스터에서 수동으로 리소스를 변경한 뒤 Argo CD가 Drift를 감지하고 되돌리는지 확인
-- Git revert 만으로 이전 버전 롤백이 되는지 확인
+- Rolling Update 중 요청이 실패하지 않는지 여러 서비스에 부하를 주면서 확인
+- HPA가 부하에 따라 Pod 수를 늘리고 줄이는지 확인
+- Ingress가 경로별로 올바른 서비스에 요청을 보내는지 확인
+- 한 서비스의 Rollback이 다른 서비스 배포에 영향을 주지 않는지 확인
 
 **다음 연결**
 
@@ -640,12 +653,12 @@ Jira Lite는 **한 번에 완성하지 않는다.** 핵심 Backend 범위(Part A
         ↓
 4. Pagination / Integration Test / Testcontainers / Docker
         ↓
-5. GitLab CI/CD
+5. CI/CD (Jenkins / Kubernetes / Argo CD)
         ↓
    Feature Flag 프로젝트로 이동
 
         ⋯ Feature Flag → Webhook → Job Scheduler
-          → API Gateway → Kubernetes / Argo CD → Observability ⋯
+          → API Gateway → Kubernetes 확장 → Observability ⋯
 
 [Part B] 전체 프로젝트 완료 후 Jira Lite 마무리
 F1. Tag / Checklist
@@ -984,18 +997,16 @@ PostgreSQL
 
 필요하면 Redis 등 이후 기능에 필요한 인프라도 Docker Compose로 관리한다.
 
-### Phase 5 — CI/CD (GitLab CI/CD)
+### Phase 5 — CI/CD (Jenkins / Kubernetes / Argo CD)
 
-Part A의 마지막 단계로 CI/CD를 추가한다. CI/CD 도구는 **GitLab CI/CD**를 사용한다.
+Part A의 마지막 단계로 CI/CD를 추가한다. **CI는 Jenkins, CD는 Argo CD(GitOps)** 이며 배포 대상은 **Kubernetes**다. (§2 조정 기록 2026-09-22)
 
 ```text
 Developer
     ↓
-Git Push / Merge Request
+Git Push / Pull Request
     ↓
-GitLab CI/CD (.gitlab-ci.yml)
-    ↓
-GitLab Runner
+Jenkins (Jenkinsfile)
     ↓
 build      : Gradle Build
     ↓
@@ -1003,26 +1014,59 @@ test       : Unit Test / Integration Test (Testcontainers)
     ↓
 package    : Docker Build
     ↓
-registry   : GitLab Container Registry
+registry   : Image Push (레지스트리 미확정)
     ↓
-deploy     : Docker Compose 배포
+manifest   : 이미지 태그를 manifest 저장소에 commit
+    ↓
+Git Repository (manifest)
+    ↓
+Argo CD    : 변경 감지 → Kubernetes 에 sync
     ↓
 verify     : Smoke Test
 ```
 
+**CI와 CD의 분리** — Jenkins는 이미지와 manifest 갱신까지만 한다. **Jenkins가 클러스터에 직접 `kubectl apply` 하지 않는다.** 클러스터 반영은 Argo CD만 하고, 배포 상태는 항상 Git에서 확인할 수 있어야 한다.
+
 **사용 요소**
 
-- `.gitlab-ci.yml` 기반 Pipeline 정의
-- GitLab Runner (로컬 또는 Docker executor)
-- Stage / Job / Artifact / Cache
-- GitLab Container Registry
-- CI/CD Variables를 통한 비밀값 관리
-- Merge Request Pipeline (병합 전 검증)
+- Jenkins
+  - `Jenkinsfile` 기반 Declarative Pipeline
+  - Stage / Agent / Artifact / Cache
+  - Credentials를 통한 비밀값 관리
+  - Pull Request 병합 전 검증
+- Kubernetes (단일 서비스 배포에 필요한 만큼)
+  - Pod / Deployment / Service
+  - ConfigMap / Secret
+  - Liveness / Readiness Probe
+  - Rolling Update / Rollback
+- 매니페스트 관리: **Helm과 Kustomize 중 하나를 선택해서 구축한다.** 선택하지 않은 쪽은 비교 학습으로만 다루며 선택 이유를 ADR에 기록한다.
+- Argo CD
+  - Git을 배포의 단일 진실 공급원(Single Source of Truth)으로 사용
+  - Sync / Auto Sync / Self-Heal
+  - Drift 감지
+  - 배포 이력과 Rollback
+
+**이 단계에서 결정할 것 (미확정 — 도달하기 전에 확정하지 않는다)**
+
+- 로컬 클러스터 종류 (kind / minikube / k3s 등)
+- 이미지 레지스트리
+- Helm / Kustomize
+- Jenkins 실행 위치와 Testcontainers를 위한 Docker 실행 방식
+- manifest를 애플리케이션 저장소에 둘지 별도 저장소로 둘지
+
+**검증 방법**
+
+- Pull Request에서 Jenkins Pipeline이 build / test를 통과해야 병합할 수 있는지 확인
+- main 병합 후 이미지 push → manifest commit → Argo CD sync → Smoke Test까지 사람이 개입하지 않고 이어지는지 확인
+- 클러스터에서 수동으로 리소스를 변경한 뒤 Argo CD가 Drift를 감지하고 되돌리는지 확인
+- Git revert 만으로 이전 버전 롤백이 되는지 확인
+- Pod를 강제로 죽였을 때 자동 복구되는지, Readiness Probe 실패 시 트래픽이 가지 않는지 확인
 
 **주의**
 
-- Testcontainers를 CI에서 실행하려면 Runner에 Docker 실행 권한이 필요하다. 이 설정 방식과 선택 이유를 ADR에 기록한다.
-- 이 단계의 배포 대상은 여전히 **Docker Compose 환경**이다. Kubernetes와 Argo CD는 서비스가 여러 개가 되는 API Gateway 단계에서 도입하며, 여기서는 도입하지 않고 TODO로만 기록한다.
+- Testcontainers를 CI에서 실행하려면 Jenkins agent에 Docker 실행 권한이 필요하다. 이 설정 방식과 선택 이유를 ADR에 기록한다.
+- 로컬 개발 환경은 계속 **Docker Compose**로 띄운다(Phase 4). Kubernetes는 배포 대상이다.
+- HPA, 다중 서비스 Ingress 라우팅, Resource Limit 튜닝 등은 서비스가 여러 개가 된 뒤의 범위다(§3.6). 여기서는 도입하지 않는다.
 
 CI/CD 자체가 이 프로젝트의 핵심 학습 목표는 아니지만, 실제 서비스를 배포 가능한 형태로 만드는 것을 경험한다.
 
@@ -1032,7 +1076,7 @@ CI/CD 자체가 이 프로젝트의 핵심 학습 목표는 아니지만, 실제
 
 ## 4-B. Part B — 전체 프로젝트 완료 후 Jira Lite 마무리
 
-이 단계는 **Feature Flag → Webhook → Job Scheduler → API Gateway → Kubernetes / Argo CD → Observability를 모두 완료한 이후**에 진행한다.
+이 단계는 **Feature Flag → Webhook → Job Scheduler → API Gateway → Kubernetes 확장 → Observability를 모두 완료한 이후**에 진행한다.
 
 목적은 단순히 남은 기능을 채우는 것이 아니다.
 
@@ -1581,10 +1625,9 @@ Redis
 Message Broker
 Gateway
 Distributed Lock
-Kubernetes
 ```
 
-등을 단순히 미래를 대비한다는 이유로 미리 넣지 않는다.
+등을 단순히 미래를 대비한다는 이유로 미리 넣지 않는다. (Kubernetes / Argo CD는 §2 조정 기록에 따라 Jira Lite Phase 5에서 도입한다. 그 전 Phase에서 선행 도입하지 않는다.)
 
 각 기술은 **문제가 발생했을 때 도입한다.**
 
@@ -1615,7 +1658,11 @@ Kubernetes
 | 보안 | Spring Security + JWT | |
 | 테스트 | JUnit 5, Testcontainers | Integration Test는 Testcontainers 기준 |
 | 컨테이너 | Docker, Docker Compose | 로컬 전체 환경 실행 |
-| CI/CD | **GitLab CI/CD** | `.gitlab-ci.yml`, GitLab Runner, GitLab Container Registry |
+| CI | **Jenkins** | `Jenkinsfile` (Declarative Pipeline). Phase 5 |
+| CD (GitOps) | **Argo CD** | Git 상태를 클러스터에 sync. Phase 5 |
+| 오케스트레이션 | Kubernetes | 단일 서비스 배포 범위. 로컬 클러스터 종류는 미확정. Phase 5 |
+| 매니페스트 관리 | Helm 또는 Kustomize 중 **하나만 구축** | 미확정 — Phase 5에서 선택, ADR 기록 |
+| 이미지 레지스트리 | 미확정 | Phase 5에서 선택 |
 | 로깅 | Structured Logging + Request ID | Observability 최소 도입 |
 
 ### 10.2 이후 단계에서 추가되는 스택
@@ -1630,9 +1677,8 @@ Kubernetes
 | API Gateway | Gateway | Spring Cloud Gateway (기존 Spring 스택과 일관) |
 | API Gateway | 트래픽 | Upstream Selection (인스턴스 분산은 Kubernetes Service가 담당) |
 | API Gateway | 장애 격리 | Resilience4j (Circuit Breaker / Timeout / Retry) |
-| Kubernetes 단계 | 오케스트레이션 | Kubernetes (Service / Ingress 기반 인스턴스 트래픽 분산) |
-| Kubernetes 단계 | 매니페스트 관리 | Helm 또는 Kustomize 중 **하나만 구축**, 나머지는 비교 학습 |
-| Kubernetes 단계 | CD (GitOps) | **Argo CD** |
+| Kubernetes 확장 | 오케스트레이션 | Ingress 기반 다중 서비스 라우팅, HPA, Resource Request / Limit |
+| Kubernetes 확장 | CD (GitOps) | 여러 서비스의 Argo CD Application 관리 |
 | Observability | 계측 | OpenTelemetry, Micrometer |
 | Observability | 메트릭 / 시각화 | Prometheus, Grafana |
 | Observability | 로그 | Loki |
@@ -1645,25 +1691,25 @@ Kubernetes
 배포 파이프라인은 다음과 같이 두 단계로 나뉜다.
 
 ```text
-[Jira Lite ~ API Gateway]
-GitLab CI/CD → Docker Image → Docker Compose 배포
+[Jira Lite Phase 4 까지]
+로컬 Docker Compose (배포 파이프라인 없음)
 
-[Kubernetes 단계 이후]
-GitLab CI/CD (CI: build / test / image push / manifest 갱신)
+[Jira Lite Phase 5 이후 — 모든 프로젝트]
+Jenkins (CI: build / test / image push / manifest 갱신)
         ↓
-Argo CD (CD: Git 상태를 클러스터에 sync)
+Argo CD (CD: Git 상태를 Kubernetes 클러스터에 sync)
 ```
 
 원칙:
 
-- CI 도구는 **GitLab CI/CD로 통일한다.** 다른 CI 도구를 병행하지 않는다.
-- Kubernetes 도입 이전에는 Argo CD를 사용하지 않는다.
-- Kubernetes 도입 이후에는 CI가 클러스터에 직접 배포하지 않고, Argo CD를 통한 GitOps 방식만 사용한다.
+- CI 도구는 **Jenkins로 통일한다.** 다른 CI 도구를 병행하지 않는다.
+- CI가 클러스터에 직접 배포하지 않고, Argo CD를 통한 GitOps 방식만 사용한다.
+- 로컬 개발 환경은 Docker Compose를 유지한다. Kubernetes는 배포 대상이다.
 
 ### 10.4 기술 선택 시 지켜야 할 것
 
 - 위 표에 없는 기술이 필요하다고 판단되면, 추가하기 전에 "현재 스택으로 해결되지 않는 문제"를 먼저 문서로 남긴다.
-- 같은 역할을 하는 기술을 두 개 병행하지 않는다. (예: Message Broker 두 종류, MyBatis와 JPA의 동시 운영, GitLab CI와 다른 CI, Helm과 Kustomize, Tempo와 Jaeger)
+- 같은 역할을 하는 기술을 두 개 병행하지 않는다. (예: Message Broker 두 종류, MyBatis와 JPA의 동시 운영, Jenkins와 다른 CI, Helm과 Kustomize, Tempo와 Jaeger)
 - **미확정 항목은 해당 단계에 도달하기 전에 미리 확정하지 않는다.** 실제 요구사항과 검증 결과를 근거로 그 시점에 결정하고 ADR에 기록한다.
 - 후보가 여럿인 항목은 하나만 실제로 구축하고, 나머지는 비교 학습 대상으로만 다룬다. 비교 결과도 ADR에 함께 남긴다.
 
@@ -1775,7 +1821,7 @@ Backend에서 Claude Code가 코드를 작성하는 경우는 내가 명시적�
 
 ```text
 Jira Lite (핵심 Backend 범위)
-→ 일반적인 웹 서비스 Backend 설계 / GitLab CI/CD 배포
+→ 일반적인 웹 서비스 Backend 설계 / Jenkins · Argo CD · Kubernetes 배포
 
 Feature Flag
 → 분산 환경 / Cache / Consistency / 실시간 설정
@@ -1789,8 +1835,8 @@ Job Scheduler
 API Gateway
 → Traffic / Security / Failure Isolation
 
-Kubernetes / Argo CD
-→ Container Orchestration / GitOps 배포 / Rollback
+Kubernetes 확장
+→ 다중 서비스 Orchestration / Scaling / 서비스별 Rollback
 
 Observability
 → Logs / Metrics / Tracing / Operations

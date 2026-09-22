@@ -11,8 +11,24 @@
             , STATUS
             , START_DATE
             , END_DATE
-            ,CREATED_AT
+            , CREATED_AT
+            , OWNER_ID
         FROM PROJECTS
+        ORDER BY START_DATE, END_DATE, CREATED_AT
+    </select>
+
+    <select id="findAllByOwnerId" resultType="Project">
+        SELECT
+            ID
+            , NAME
+            , DESCRIPTION
+            , STATUS
+            , START_DATE
+            , END_DATE
+            , CREATED_AT
+            , OWNER_ID
+        FROM PROJECTS
+        WHERE OWNER_ID = #{ownerId}
         ORDER BY START_DATE, END_DATE, CREATED_AT
     </select>
 
@@ -24,20 +40,22 @@
             , STATUS
             , START_DATE
             , END_DATE
-            ,CREATED_AT
+            , CREATED_AT
+            , OWNER_ID
         FROM PROJECTS
         WHERE ID = #{id}
     </select>
 
     <insert id="insert" parameterType="Project">
         INSERT INTO projects (
-            NAME, DESCRIPTION, STATUS, START_DATE, END_DATE
+            NAME, DESCRIPTION, STATUS, START_DATE, END_DATE, OWNER_ID
         )
         VALUES (
-            #{name}, #{description}, #{status}, #{startDate}, #{endDate}
+            #{name}, #{description}, #{status}, #{startDate}, #{endDate}, #{ownerId}
         )
     </insert>
 
+    <!-- OWNER_ID 는 수정하지 않는다. ADMIN 이 남의 Project 를 수정해도 소유자는 그대로다. -->
     <update id="update" parameterType="Project">
         UPDATE PROJECTS
         SET NAME = #{name}
@@ -52,12 +70,4 @@
         DELETE FROM PROJECTS
         WHERE ID = #{id}
     </delete>
-
-    <select id="existsById" resultType="boolean">
-        SELECT EXISTS(
-        SELECT 1
-        FROM PROJECTS
-        WHERE ID = #{id}
-        )
-    </select>
 </mapper>

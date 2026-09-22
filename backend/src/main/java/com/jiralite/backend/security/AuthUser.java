@@ -7,4 +7,7 @@ public record AuthUser(
         UserRole role
 ) {
 
+    public boolean isAdmin() {
+        return role == UserRole.ADMIN;
+    }
 }

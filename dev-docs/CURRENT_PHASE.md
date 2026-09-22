@@ -59,8 +59,10 @@ Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검�
   ↓
 Refresh Token (HttpOnly Cookie) + 로그아웃   ✅ 완료 (회전 + 재사용 탐지 + 로그아웃, 2026-09-22)
   ↓
-[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
+[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사   ✅ 완료 (2026-09-22, 실제 요청 검증 완료)
 ```
+
+**Phase 2 의 모든 항목이 완료됐다 (2026-09-22).** 아래 "완료 — Phase 2-A Ownership / Phase 2 완료 판단" 참조. Phase 전환은 사용자 승인 후에 한다.
 
 **`Authentication (인증)`은 JWT 검증 필터 4단계에 포함되어 완료했다** (2026-08-31, 사용자 확인). 4단계에서 `SecurityContext`를 채우고 컨트롤러가 `@AuthenticationPrincipal`로 사용자를 받는 것까지 끝나, 별도 항목으로 남은 작업이 없다. 로드맵 §4-A Phase 2의 구현 순서에서 두 항목의 경계가 명시되지 않았던 부분을 여기서 정리한다 — **다음 작업은 Authorization이다.**
 
@@ -3026,7 +3028,77 @@ DB
 
 **`Refresh Token (HttpOnly Cookie) + 로그아웃` 항목이 완료됐다.** 설계에서 범위 밖으로 둔 것은 그대로 남는다 — 만료 행 정리 스케줄러(TODO), 프론트의 동시 갱신 묶기(Part B), 부분 유니크 인덱스로 "family 당 living 하나" 불변식을 DB 가 강제하는 것(도입하지 않음).
 
-Phase 2 는 끝나지 않았다. 다음 항목은 `[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사` 다.
+Phase 2 는 끝나지 않았다. 다음 항목은 `[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사` 다. → **완료. 아래 참조.**
+
+### 완료 — Phase 2-A Ownership (2026-09-22)
+
+사용자 요청으로 V5 SQL 과 Ownership 구현은 Claude Code 가 작성했다 (CLAUDE.md "사용자가 명시적으로 요청한 경우에만 백엔드 코드를 작성한다").
+
+```text
+V5 Migration — projects.owner_id                    ✅
+생성 시 소유자 기록 (Access Token 기준)               ✅
+Project 조회 / 수정 / 삭제 Ownership 검사             ✅
+Task 접근 — 부모 Project 규칙을 따름                  ✅
+ADMIN 정책 — 전체 접근                               ✅
+```
+
+#### 결정 — V5 (2026-09-22, 사용자 결정: 추천대로)
+
+```text
+① 기존 행 소유자   ADMIN 으로 백필 (여럿이면 MIN(id)). Project 가 있는데 ADMIN 이 없으면 SET NOT NULL 에서 실패 — 조용히 틀린 소유자보다 멈추는 쪽
+② ON DELETE        지정 안 함 (NO ACTION = Project 를 가진 사용자는 삭제 거부). 사용자 삭제 기능이 없고 CASCADE 는 연쇄 삭제
+③ 인덱스           idx_projects_owner_id. PostgreSQL 은 FK 에 인덱스를 자동으로 만들지 않는다
+```
+
+순서는 V3 과 같다 — nullable 추가 → 백필 → `SET NOT NULL` → 제약. **V5 는 적용됐으므로 수정하지 않는다** (Flyway checksum). 바꿀 것은 V6 로.
+
+V5 직후 `POST /api/projects` 가 500(`owner_id` not-null 위반)인 것을 확인했다 — 스키마가 막아주고 있다는 증거이자 다음 작업(생성 시 소유자 기록)의 이유.
+
+#### 결정 — Ownership 구현 (2026-09-22, "그냥 구현해줘" 에 따라 추천 기본값으로 진행)
+
+- **남의 리소스는 404 (403 아님).** 없는 것과 남의 것을 같은 `PROJECT_NOT_FOUND` / `TASK_NOT_FOUND` 로 응답한다. 구분해 응답하면 남의 리소스가 **존재한다**는 사실을 알려준다. 목록에서도 안 보이므로 일관된다. 구분은 서버 로그(`project access denied: projectId, userId, ownerId`)에만 남긴다 — Refresh Token 의 "응답은 하나로, 사유는 로그에서" 와 같은 기준
+- **ADMIN 은 전체 접근 (조회 / 수정 / 삭제).** ADMIN 이 수정해도 소유자는 바뀌지 않는다 — `update` SQL 이 `OWNER_ID` 를 건드리지 않는다
+- **접근 규칙은 한 곳 — `ProjectService.findAccessibleOrThrow(id, user)`.** 로드맵 Phase 2-A 의 "Controller 에 권한 검사를 흩뿌리지 않는다". Task 는 소유자를 따로 두지 않고 이 메서드를 거친다(`TaskService` 가 `ProjectMapper` 대신 `ProjectService` 를 의존). 판단 재료는 도메인(`Project.isOwnedBy`, `AuthUser.isAdmin`)
+- **소유자는 Access Token 에서만.** `ProjectRequest` 에 `ownerId` 필드를 두지 않는다. Jackson 은 모르는 필드를 에러 없이 버리므로 body 로 위조해도 들어갈 자리가 없다. `toDomain()` 은 요청 필드만 변환하고 소유자는 서비스가 채운다
+- **목록 필터링은 SQL 에서.** `findAll` / `findAllByOwnerId` 두 쿼리로 나눴다. "ownerId 가 null 이면 전체" 한 쿼리로 합치지 않은 이유 — 실수로 null 이 넘어가는 순간 **전체가 노출**된다. Task 목록은 `JOIN PROJECTS ... WHERE P.OWNER_ID = ?`
+- **Task 수정은 두 번 검사한다.** 현재 Task 에 접근 가능(`TASK_NOT_FOUND`) + 옮겨 갈 Project 에 접근 가능(`PROJECT_NOT_FOUND`). 후자가 없으면 자기 Task 를 남의 Project 로 옮겨 넣을 수 있다
+- 서비스 시그니처는 `AuthUser` 를 받는다(`Long` 이 아니라). ADMIN 판단에 role 이 필요하다
+- `ProjectResponse` 에 `ownerId` 는 넣지 않았다. 필요해지면 추가한다
+- `ProjectMapper.existsById` 는 쓰는 곳이 없어져 제거했다
+
+#### 검증 기록 (2026-09-22 15:26, curl — 사용자 A / B, ADMIN 은 테스트 계정을 psql 로 승격)
+
+```text
+생성 — A 가 body 에 ownerId=B 위조          200, DB owner = A (위조 무시)
+목록 — A / B / ADMIN                         A: 자기 것만 / B: 자기 것만 / ADMIN: 전체(백필된 1~4 포함)
+A → B 의 Project  GET / PUT / DELETE         404 PROJECT_NOT_FOUND ×3 (없는 id 와 같은 응답)
+A → 자기 Project  GET                        200
+ADMIN → B 의 Project  GET / PUT              200 / 200, DB owner 는 B 그대로
+Task — A 가 자기 Project 에 생성              200
+Task — A 가 B 의 Project 에 생성              404 PROJECT_NOT_FOUND
+Task — B 가 A 의 Task  GET / PUT / DELETE     404 TASK_NOT_FOUND ×3
+Task — A 가 자기 Task 를 B 의 Project 로 이동  404 PROJECT_NOT_FOUND, DB project_id 그대로
+Task — A / ADMIN GET                         200 / 200
+Task 목록 — A / B / ADMIN                     포함 / 미포함 / 포함
+회귀 — 토큰 없음 401 / USER → /api/admin 403 / ADMIN → /api/admin 200
+서버 로그 — 거절 8 건 모두 project access denied: projectId, userId, ownerId 로 기록
+gradlew test                                 통과
+```
+
+### 완료 판단 — Phase 2 (2026-09-22)
+
+로드맵 §4-A Phase 2 의 검증 항목:
+
+```text
+인증되지 않은 요청            → 401                 ✅ (Spring Security 설정 / JWT 검증 필터, 이번 회귀에서도 재확인)
+인증됐지만 권한 없음           → 403                 ✅ (Authorization, 이번 회귀에서도 재확인)
+다른 사용자의 Project 접근     → Ownership 검사 실패  ✅ (Phase 2-A, 404 로 응답)
+ADMIN                         → 관리자 기능 접근 가능 ✅ (Authorization / Phase 2-A)
+```
+
+`남은 작업` 의 모든 항목이 ✅ 다. **Phase 2 는 완료 조건을 충족했다고 판단한다.** Phase 전환(Phase 3 — Task 핵심 CRUD / Search / Filter / Sort)은 **사용자 승인 후**에 한다.
+
+범위 밖으로 남긴 것 — 만료 refresh 행 정리 스케줄러(TODO), 프론트 동시 갱신 묶기(Part B). 이 검증들은 curl 로 한 것이며, 테스트 코드로 고정하는 것(§3.1 "401 / 403 / Ownership 위반 / ADMIN 접근을 각각 테스트로 고정")은 Phase 4 Integration Test / Testcontainers 범위다.
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 
@@ -3326,7 +3398,7 @@ Integration Test / Testcontainers
   ↓
 Docker
   ↓
-GitLab CI/CD
+CI/CD (Jenkins / Kubernetes / Argo CD)    ← 2026-09-22 로드맵 변경 (§2 조정 기록)
 ```
 
 ## Part A 완료 조건
@@ -3338,7 +3410,7 @@ Testcontainers 기반 Integration Test 통과
   (인증 / 인가 / Ownership / CRUD / 검색 / Pagination)
 401 / 403 / Ownership 위반 / ADMIN 접근이 각각 테스트로 고정됨
 Docker Compose로 전체 환경이 한 번에 실행됨
-GitLab CI/CD Pipeline이 Build → Test → Image Push → Deploy → Smoke Test까지 통과
+Jenkins Pipeline이 Build → Test → Image Push → Manifest 갱신까지 통과하고, Argo CD Sync 후 Smoke Test 통과
 하나의 요청을 Request ID로 로그에서 추적 가능
 ```
 

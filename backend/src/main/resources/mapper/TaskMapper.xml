@@ -16,6 +16,21 @@
         FROM TASKS
     </select>
 
+    <select id="findAllByOwnerId" resultType="Task">
+        SELECT
+            T.ID
+            , T.PROJECT_ID
+            , T.TITLE
+            , T.DESCRIPTION
+            , T.STATUS
+            , T.PRIORITY
+            , T.DUE_DATE
+            , T.CREATED_AT
+        FROM TASKS T
+        JOIN PROJECTS P ON P.ID = T.PROJECT_ID
+        WHERE P.OWNER_ID = #{ownerId}
+    </select>
+
     <select id="findById" resultType="Task">
         SELECT
             ID

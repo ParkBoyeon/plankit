@@ -9,6 +9,8 @@ import java.util.List;
 public interface ProjectMapper {
     List<Project> findAll();
 
+    List<Project> findAllByOwnerId(Long ownerId);
+
     Project findById(Long id);
 
     void insert(Project project);
@@ -16,6 +18,4 @@ public interface ProjectMapper {
     void update(Project project);
 
     void delete(Long id);
-
-    boolean existsById(Long id);
 }

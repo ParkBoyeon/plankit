@@ -9,6 +9,8 @@ import java.util.List;
 public interface TaskMapper {
     List<Task> findAll();
 
+    List<Task> findAllByOwnerId(Long ownerId);
+
     Task findById(Long id);
 
     void insert(Task task);

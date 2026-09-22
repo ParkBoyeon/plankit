@@ -22,24 +22,33 @@ Jira Lite
 Part A — 핵심 Backend
 
 현재 Phase:
-Phase 3 — Task 핵심 CRUD / Search / Filter / Sort
+Phase 4 — Pagination / Test / Docker
 
 이전 Phase:
+Phase 3 — Task 핵심 CRUD / Search / Filter / Sort (완료, 2026-09-22 전환)
 Phase 2 — 인증 / 인가 (완료, 2026-09-22 전환)
 Phase 1 — Backend 기반 (완료, 2026-08-14 전환)
 ```
 
-**2026-09-22 Phase 2 → Phase 3 전환 (사용자 승인).** Phase 3 구현은 사용자 요청으로 Claude Code 가 전부 작성한다 (CLAUDE.md "사용자가 명시적으로 요청한 경우에만 백엔드 코드를 작성한다").
+**2026-09-22 Phase 3 → Phase 4 전환 (사용자 승인).** 분담 — Pagination / Integration Test 는 Claude Code 가 구현, Docker 는 사용자.
 
 ## 현재 목표
 
-> 인증/인가가 적용된 상태에서 Task 의 핵심 조회 기능(검색 / 필터 / 정렬)까지 완성한다.
+> 목록 API 의 최종 모양(Pagination)을 확정하고, 지금까지 수동으로 검증한 인증 / 인가 / Ownership / 검색 / Transaction 을 Testcontainers 기반 Integration Test 로 고정하며, 전체 환경을 Docker Compose 한 번으로 띄운다.
 
-모든 신규 API 는 처음부터 Ownership / Role 규칙을 포함한다 — 일반 사용자는 자기 데이터만, ADMIN 은 전체. (`PROJECT_ROADMAP.md` §4-A Phase 3)
+(`PROJECT_ROADMAP.md` §4-A Phase 4)
 
 ## 남은 작업
 
-Phase 3 범위. Tag / Checklist 등 부가 기능은 Part B 로 미룬다.
+```text
+1. Pagination — GET /api/projects, GET /api/tasks          ⏳  (Claude Code)
+  ↓
+2. Integration Test (Testcontainers)                        ⏳  (Claude Code)
+  ↓
+3. Docker — Frontend / Backend / PostgreSQL 한 번에 실행     ⏳  (사용자)
+```
+
+## Phase 3 기록 요약 (완료, 2026-09-22)
 
 ```text
 핵심 CRUD 점검 (Ownership / Role 적용)     ✅  멤버십 도입에 맞춰 읽기 / 관리 두 등급으로 재정리
@@ -55,7 +64,7 @@ Project 멤버십 (V6)                        ✅  범위 확대 — Assignee �
 정렬 — Created At / Updated At(V7) / Priority / Due Date                  ✅
 ```
 
-**Phase 3 의 모든 항목이 완료됐다 (2026-09-22).** 아래 "Phase 3 기록" 참조. **Phase 4 로의 전환은 사용자 승인 후에 한다.**
+**Phase 3 의 모든 항목이 완료됐다 (2026-09-22).** 아래 "Phase 3 기록" 참조. 같은 날 사용자 승인으로 Phase 4 로 전환했다.
 
 ## Phase 3 기록
 
@@ -3542,13 +3551,13 @@ Backend 기반          ✅ 완료
   ↓
 인증 / 인가          ✅ 완료 (2026-09-22)
   ↓
-Task 핵심 CRUD / Search / Filter / Sort   ← 현재 Phase (완료, 전환 대기)
+Task 핵심 CRUD / Search / Filter / Sort   ✅ 완료 (2026-09-22)
   ↓
-Pagination
+Pagination                                ← 현재 Phase (Phase 4)
   ↓
-Integration Test / Testcontainers
+Integration Test / Testcontainers         ← 현재 Phase (Phase 4)
   ↓
-Docker
+Docker                                    ← 현재 Phase (Phase 4)
   ↓
 CI/CD (Jenkins / Kubernetes / Argo CD)    ← 2026-09-22 로드맵 변경 (§2 조정 기록)
 ```

@@ -1364,6 +1364,7 @@ ADMIN → 관리자 기능 접근 가능          ✅  이번에
 - **로그아웃을 함께 구현한다.** 저장하기로 한 이상 거의 공짜로 따라온다 — 저장된 refresh 무효화 + 쿠키 삭제(`Max-Age=0`)
     - **이미 발급된 Access Token은 최대 30분간 살아있다.** 무상태 검증의 대가이며 없앨 수 없다. 다만 `role`을 매 요청 DB에서 읽으므로 계정 삭제/권한 강등은 즉시 반영된다
 - **쿠키 속성** — `HttpOnly` 필수(JS가 읽으면 쿠키에 담은 의미가 없다), `Path=/api/auth/refresh`로 스코프 축소, `Max-Age`는 refresh 만료와 일치
+    - → **5단계에서 `Path=/api/auth` 로 넓히기로 했다** (2026-09-22). `/api/auth/logout` 에 쿠키가 붙어야 DB 무효화가 가능하다. 아래 "결정 — 로그아웃 경로와 쿠키 `Path`" 참조
     - `Secure`는 운영 필수지만 개발 `localhost`는 http라 켜면 쿠키가 붙지 않는다. **환경별 분리가 필요하며, Swagger 노출 / `UserMapper` 로그 레벨 / `JWT_SECRET`과 같은 프로파일 묶음**이다
     - **CORS와 SameSite는 다른 기준으로 판단한다** — `localhost:5173`과 `localhost:8092`는 CORS 기준으로는 다른 Origin(포트가 다르다)이지만 SameSite는 포트를 보지 않으므로 **같은 Site**다. 개발에서 `SameSite=Lax`로 동작하는 이유가 이것이다. 모르면 원인을 못 찾는다
 - **`WebConfig`에 `allowCredentials(true)`가 필요하다.** 없으면 브라우저가 쿠키를 싣지 않는다. 프론트는 `withCredentials: true`
@@ -2611,6 +2612,37 @@ Swagger 설명                                      ✅
 **3. (4단계에서 넘어온 것) `findLiving` 을 로그아웃이 부를 때 탐지도 함께 돌 것인가**
 
 지금 `findLiving` 의 `already used` 갈래는 `revokeFamily` 를 부른다. 로그아웃이 같은 메서드를 재사용하면 **이미 사용된 토큰으로 로그아웃을 시도한 것만으로 재사용 탐지가 발동한다.** 그게 맞는 해석인지 그때 판단한다 — 4단계 기록의 "미리 대비하지 않고 사실만 남긴다"가 가리키는 지점이다.
+
+#### 결정 — 로그아웃 경로와 쿠키 `Path` (2026-09-22, 사용자 결정)
+
+위 셋보다 먼저 걸린 것이 있다. **쿠키가 `Path=/api/auth/refresh` 라서 `/api/auth/logout` 에는 붙지 않는다.** 브라우저는 요청 경로가 `Path` 로 시작할 때만 쿠키를 싣는다.
+
+- 쿠키 삭제 자체는 된다 — `Set-Cookie` 의 `Path` 는 요청 경로와 무관하므로 어느 응답에서든 `Path=/api/auth/refresh; Max-Age=0` 을 내릴 수 있다
+- **DB 무효화가 안 된다.** 서버가 받는 쿠키가 없으니 어느 family 를 죽일지 모른다. 브라우저에서만 지워지고 행은 살아 있어, 탈취된 사본은 계속 쓸 수 있다. "Stateful 로 저장해야 로그아웃이 가능하다"는 설계 근거가 무너진다
+
+검토한 선택지:
+
+```
+A  POST /api/auth/logout + Path 를 /api/auth 로 넓힘      ← 채택
+B  DELETE /api/auth/refresh (Path 유지)
+C  /api/auth/logout + Access Token 의 userId 로 무효화
+   → "이 기기"가 아니라 "모든 기기" 로그아웃이 되고, Access 만료 시 로그아웃 불가. 범위가 바뀐다
+(  /api/auth/refresh/logout 은 동작은 하지만 B 가 같은 장점(Path 유지)에 preflight 까지 가져 우위.
+   쿠키 Path 라는 구현 제약이 URL 설계로 새어 나온 모양이라 선택지에서 뺐다 )
+```
+
+**A 를 택한 이유**
+
+- **URL 은 구현 제약이 아니라 의도를 드러낸다.** 로그아웃은 login·refresh 와 나란한 인증 동작이다. B 는 `Path` 를 지키려고 URL 을 맞춘 모양이다
+- **넓혀서 잃는 것이 작다.** `Path` 를 좁힌 핵심 이득 — 일반 API(`/api/projects` 등)에 refresh 쿠키가 실리지 않는 것 — 은 `/api/auth` 에서도 유지된다. 추가로 받는 곳은 `/login`, `/signup` 뿐이고 둘 다 쿠키를 읽지 않는다
+- **CSRF 차이가 결정적이지 않다.** B 의 `DELETE` → preflight 이점은 실재한다. 그러나 로그아웃 CSRF 의 피해 상한은 강제 로그아웃이고, 크로스사이트 POST 는 `SameSite=Lax` 가 이미 쿠키를 싣지 않는다. 남는 것은 같은 사이트의 다른 Origin(서브도메인)이며 현재 해당 없다 — 숙제 2번은 이 잔여 위험을 기록하는 것으로 닫는다
+- **1521줄에서 예고한 추출이 강제된다.** 발급 쿠키와 삭제 쿠키의 `Path` 가 한 글자라도 다르면 삭제가 먹지 않으므로 쿠키 생성을 한 곳에 모아야 한다
+
+**대가 / 확인할 것**
+
+- **브라우저의 옛 쿠키(`Path=/api/auth/refresh`)는 새 삭제 쿠키로 지워지지 않는다.** 쿠키는 이름 + `Path` 로 구분되어 공존한다. 개발 중에는 직접 지운다
+- **`Path` 변경 후 refresh 회귀.** `/api/auth/refresh` 에 쿠키가 여전히 붙는지(`/api/auth` 의 하위 경로이므로 붙어야 한다) 실제 요청으로 확인한다
+- 1·3번(토큰 하나 vs family, `findLiving` 재사용 시 탐지)은 여전히 구현 시작 시 결론 낸다
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 

@@ -57,7 +57,7 @@ Authentication (인증)                    ✅ 완료 (JWT 검증 필터 4단계
   ↓
 Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검증 완료)
   ↓
-Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (회전 + 재사용 탐지 완료, 5단계 로그아웃 진행 중 — 5-1 쿠키 Path 완료)
+Refresh Token (HttpOnly Cookie) + 로그아웃   ✅ 완료 (회전 + 재사용 탐지 + 로그아웃, 2026-09-22)
   ↓
 [Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
@@ -2858,11 +2858,11 @@ used / revoked   → family 무효화 (보통 0 행, race 면 1 행)
 - `SecurityConfig.java` CSRF 주석 근거 1번("쿠키가 실리는 경로가 `Path=/api/auth/refresh` 하나뿐")이 이제 틀린 문장이다 — 2번 결정의 "구현 시 함께 고칠 것". 5-2 에서 `permitAll` 추가와 함께 고친다
 - 다음: **5-2 로그아웃 엔드포인트**
 
-### 진행 중 — 5-2 로그아웃 엔드포인트 (2026-09-22)
+### 완료 — 5-2 로그아웃 엔드포인트 (2026-09-22)
 
 ```text
-5-2-A  엔드포인트 뼈대: 쿠키 수신 확인 + 삭제 쿠키 + permitAll (DB 는 건드리지 않음)   🔁 시작 전
-5-2-B  DB 무효화: 예외 없는 조회 + revokeFamily + 사유별 로그                           ⏳
+5-2-A  엔드포인트 뼈대: 쿠키 수신 확인 + 삭제 쿠키 + permitAll (DB 는 건드리지 않음)   ✅ 완료
+5-2-B  DB 무효화: 예외 없는 조회 + revokeFamily + 사유별 로그                           ✅ 완료
 ```
 
 **나눈 이유.** 로그아웃은 무슨 일이 있어도 200 이다(1번 멱등 결정). 쿠키 미수신 / `permitAll` 누락 / 삭제 쿠키 `Path` 오류가 전부 겉보기 성공이 된다. DB 무효화까지 한 번에 붙이면 "행이 안 죽었다"는 증상 하나에 원인 후보(쿠키가 안 왔다 / 조회가 틀렸다 / SQL 이 틀렸다)가 겹친다. **HTTP·브라우저 쪽을 먼저 닫는다.**
@@ -2907,7 +2907,126 @@ C  별도 @Component (RefreshTokenCookieFactory)
 4. 로그아웃 후 `POST /api/auth/refresh` → 401 (`cookie missing`) — 쿠키가 사라졌다는 서버 측 증거
 5. **대조군** — DB 에서 그 family 의 행이 아직 살아 있음 (`used_at` / `revoked_at` NULL). A 의 한계이자 B 의 이유
 
-남은 정할 것: 로그아웃 응답 body (`ApiResponse<Void>` 등, 모든 컨트롤러가 `ApiResponse` 를 반환하는 기준은 유지).
+#### 결정 — 로그아웃 응답은 `ApiResponse<Void>` + 200 (2026-09-22, 사용자 결정)
+
+`ApiResponse.success(null)` → `{"success": true, "data": null, "error": null}`. Project / Task 의 insert·update·delete 와 같은 형태이며 새 규칙이 아니다.
+
+- 돌려줄 데이터가 없다. 1번 결정으로 무효화 결과(0 행 / 1 행)는 응답에서 드러내지 않는다
+- **204 가 아닌 이유** — 204 는 body 를 가질 수 없어 `ApiResponse` 봉투가 사라진다. 기존 delete 들도 200 + 봉투다. 모든 컨트롤러가 `ApiResponse` 를 반환한다는 기준을 유지한다
+
+#### 5-2-A 구현 — 세 단계 (2026-09-22)
+
+```text
+1  쿠키 빌더 추출 (동작 변화 없음)          ✅
+2  POST /logout 핸들러 (삭제 쿠키)          ✅
+3  SecurityConfig permitAll + CSRF 주석    ✅
+```
+
+1단계를 따로 둔 이유: 동작을 바꾸지 않는 리팩터링을 먼저 닫아야 로그아웃을 붙인 뒤 쿠키가 이상할 때 원인이 추출인지 로그아웃인지 갈린다.
+
+**리뷰에서 걸린 것 — 모두 "200 인데 틀린" 종류였다**
+
+```text
+1단계  빌더를 추가만 하고 기존 체인을 그대로 둠 → ResponseCookie.from 두 벌
+       검증이 새 코드를 한 줄도 타지 않아 "통과해도 증거가 아닌" 상태 (3-2 의 교훈과 같다)
+1단계  private 빌더 파라미터에 @CookieValue → 해석 주체가 없는 애노테이션. 들어오는 값/나가는 값을 혼동시킨다
+1단계  발급 쪽에 Duration.ofDays(0) → 로그인 즉시 쿠키 삭제. 회전 응답이 기존 쿠키까지 지운다
+2단계  삭제 쿠키를 만들고 addHeader 하지 않음 → 200 + 쿠키 남음
+2단계  required=false 인데 refreshToken.isEmpty() → 쿠키 없으면 NPE 500
+2단계  getHeader(refreshToken) → 응답 헤더를 "토큰 값" 이름으로 조회. 삭제 쿠키 미전송
+2단계  발급 쿠키(요청 토큰 + 14일)를 붙임 → 로그아웃이 쿠키 수명을 연장
+3단계  permitAll 에 메서드 미지정 → 뒤이어 POST /api/auth/** 한 줄로 합침
+       → 기록된 결정("/api/auth/** 를 통째로 열지 않는다")과 충돌. POST /api/auth/xyz 가 401 이 아니라 404 로 확인됨
+       → 네 줄(signup / login / refresh / logout, 모두 POST)로 되돌림
+```
+
+2단계의 세 번 반복은 같은 원인이었다 — **"만들기"와 "붙이기"가 떨어져 있어 무엇을 붙이는지 매번 다시 맞춰야 했다.** 발급 쪽이 한 번도 틀리지 않은 것은 `addRefreshTokenCookie` 가 둘을 묶고 있었기 때문이다. 삭제 헬퍼로 묶는 것은 권했으나 채택하지 않았다(두 줄이 발급 쪽과 같은 모양이라 읽기에는 문제없음). 삭제 쿠키를 내려야 하는 곳이 또 생기면 그때 묶는다.
+
+**메서드를 지정해야 하는 이 경로만의 이유** — `SameSite=Lax` 는 GET 최상위 이동에는 쿠키를 싣는다. 누군가 `@GetMapping("/logout")` 을 추가하면 `<a href>` 하나로 CSRF 가 된다. 메서드를 지정해 두면 그 GET 은 401 로 막혀 한 번은 의식하게 된다. 2번 결정의 "크로스사이트는 Lax 가 막는다"는 **POST 라서** 성립하는 근거다.
+
+**`SecurityConfig` CSRF 주석 갱신** (2번 결정의 "구현 시 함께 고칠 것") — 근거 1번을 `Path=/api/auth` 기준으로, 근거 2번에 "Lax 는 GET 최상위 이동에는 싣는다 → 쿠키를 읽는 핸들러는 POST 만"을 추가, 근거 3번을 refresh 전용으로 한정하고 logout 을 4번(잔여 위험 수용)으로 분리, "다시 재판단할 시점" 문장을 재판단 날짜로 대체.
+
+#### 검증 기록 — 5-2-A (2026-09-22 14:08, curl)
+
+```text
+로그인                          200  Path=/api/auth; Max-Age=1209600
+refresh (회귀)                  200
+쿠키로 로그아웃                  200  Set-Cookie: refreshToken=; Path=/api/auth; Max-Age=0
+로그아웃 뒤 쿠키 파일            refreshToken 0 개
+로그아웃 뒤 refresh              401  cookie missing
+쿠키 없이 로그아웃               200  (required=false 검증)
+Bearer garbage 로 로그아웃       200  (JWT 필터가 컨텍스트만 비우고 통과 — 985줄 결정이 값을 낸 자리)
+GET /api/auth/logout             401  (POST 만 열림)
+POST /api/auth/xyz               401  (한 줄 설정일 때는 404)
+DB 대조군                        로그아웃 뒤에도 family 행 living — A 의 의도한 한계
+```
+
+#### 5-2-B 구현 (2026-09-22)
+
+```text
+1  RefreshTokenService.revoke(rawToken) — 예외 없는 조회 + revokeFamily + 사유 로그   ✅
+2  UserService.logout 위임 + 컨트롤러 연결 (무효화 → 삭제 쿠키 순)                  ✅
+```
+
+**1단계 — `revoke`**
+
+- 조회는 `findLiving` 과 공유(`findByTokenHash`)하되 **판단은 따로** 둔다. `findLiving` 은 다섯 실패에서 던지고 `used` 에서 탐지까지 돌리지만, 로그아웃은 다섯 모두 정상 경로다
+- **guard clause** — "없으면 기록하고 `return`" 을 위에서부터 쌓는다. 각 guard 를 지날 때마다 보장(rawToken 비-null → 행 비-null)이 누적되어 아래쪽은 null 을 걱정하지 않는다. `findLiving` 과 같은 구조이며 차이는 `throw` 대신 `return` 한 단어 — **실패를 예외로 보는가 정상 경로로 보는가가 코드에서 이 한 단어로 나타난다**
+- 무효화는 **`refreshTokenMapper.revokeFamily` 직접 호출** (탐지용 `RefreshTokenRevocationService` 는 쓰지 않음 — warn 경보). `familyId` 는 새로 만들지 않고 조회한 행에서 꺼낸다. `UUID.randomUUID()` 를 쓰면 0 행 + 200 + 로그 success 로 완전히 숨는다
+- 사유는 `findLiving` 과 같은 순서(revoked → used → expired → living)로 문자열 하나를 고르는 체인. 무효화 호출은 체인 밖에 한 번. 행 상태는 SELECT 시점 값이라 무효화 전후 어디서 판단해도 같다
+- 로그 한 줄: `logout: reason={}, familyId={}, revoked={}` — **사유 + 연결 키(familyId, refresh 탐지 로그와 대조) + 행 수("living 인데 0 행" 같은 숨는 버그를 잡는 유일한 수단)**
+- **`@Transactional` 없음** — 쓰기가 UPDATE 하나라 원자적이다. SELECT ~ UPDATE 사이에 다른 탭 refresh 가 끼어도 family 기준이라 끼어든 새 토큰까지 죽는다. 경계 필요 여부는 "쓰기가 몇 개인가, 중간 상태가 문제인가"로 판단한다
+
+리뷰에서 걸린 것: rawToken null → `hash` 안의 `getBytes` NPE / 행 null → `getFamilyId` NPE (둘 다 500 + 무효화를 먼저 부르면 삭제 쿠키도 안 나감) / `revokeFamily` 반환값을 버리고 `success` 로그 (0 행에도 success) / 사유·familyId 누락 / 문구에 `logout:` 접두사 없음.
+
+**2단계 — 연결 (세 결정)**
+
+- **`UserService.logout` 을 거친다** — login / reissue 와 같은 경로. `AuthController` 의 협력자는 `UserService` 하나로 유지. 위임 메서드는 감싸는 쪽의 트랜잭션 설정을 물려받는다는 점 확인(`UserService` 에 클래스 수준 `readOnly` 없음)
+- **무효화 → 삭제 쿠키 순서.** 정상 경로에서는 순서 무관(`revoke` 가 던지지 않음). 차이는 DB 장애 시뿐이다 — 예외 전에 붙인 `Set-Cookie` 는 에러 응답에도 실린다(3-3-C 에서 확인). 삭제 먼저면 쿠키는 사라지고 행은 살아 **다시 시도할 수단이 없다.** 무효화 먼저면 500 + 쿠키 유지로 **드러나고 재시도 가능**하다. "쿠키 삭제는 항상"(1번)은 정상 결과(0 행 포함)에 대한 것이고 예외와는 다른 이야기다
+- 5-2-A 의 `present / not present` 컨트롤러 로그와 `@Slf4j` 를 제거 — 검증용 비계였고, 남기면 한 요청에 로그가 두 줄이 된다
+
+#### 검증 기록 — 5-2-B (2026-09-22 15:08, curl)
+
+```text
+[1] 정상 로그아웃                     200  logout: reason=living,  familyId=d8b8…, revoked=1
+[2] 로그아웃 전 복사해 둔 쿠키로 refresh  401  Refresh failed: revoked
+[3] 같은 사본으로 다시 로그아웃         200  logout: reason=revoked, familyId=d8b8…, revoked=0
+[4] 회전 후 옛 R1 으로 로그아웃        200  logout: reason=used,    familyId=1ff1…, revoked=1   (warn 없음)
+[4b] 그 뒤 현재 R2 로 refresh          401  Refresh failed: revoked
+[5] 쿠키 없음 / 엉터리 쿠키            200  logout: not exist cookie / logout: not found
+[6] 회귀 — 옛 R1 으로 refresh          401  refresh token reuse detected: familyId=9b13…, revoked=1
+[7] 로그아웃 5 회                      logout: 로그 정확히 5 줄 (요청당 1 줄)
+
+DB
+  92  d8b8  revoked   ← [1]
+  93  1ff1  used      ← [4] 회전으로 소진된 R1
+  94  1ff1  revoked   ← [4] 옛 R1 로그아웃이 R2 를 죽임
+  95  9b13  used      ← [6] 회전으로 소진된 R1
+  96  9b13  revoked   ← [6] 재사용 탐지가 R2 를 죽임
+```
+
+- **[2] 가 5-2-A 와의 차이다.** A 에서는 복사해 둔 쿠키가 살아 있었다. 이제 탈취된 사본까지 막힌다
+- **[4] 와 [6] 이 3번 결정의 짝이다.** 같은 옛 토큰이 logout 에서는 `reason=used`(사실), refresh 에서는 `reuse detected`(경보). DB 결과(94, 96)는 같다 — "차이는 로그뿐"이 그대로 나왔다
+- **[4] 의 `revoked=1` 은 1번 결정 ①의 증거다.** id 기준이었다면 R1 은 이미 used 라 0 행이고 R2 가 살아남았다
+- **[3] 의 `revoked=0` + 200 이 멱등성이다.** 행 수 로그가 "아무것도 안 죽였다"를 드러낸다
+
+#### 정리 — Swagger 설명 (5단계)
+
+로그아웃 `@Operation` 을 새로 썼다 — family 단위 무효화 + 쿠키 삭제, 쿠키만 보는 permitAll(만료·엉터리 Access Token 도 거절하지 않음), 항상 200(멱등, 사유는 서버 로그에만), 옛 토큰 로그아웃은 탐지 아님, DB 장애 시 500 + 쿠키 유지(재시도 가능), 이미 발급된 Access Token 은 최대 30분 유효(프론트가 메모리에서 버려야 함). refresh 는 `summary` 에서 단계 번호를 빼고 "로그아웃 부재(5단계)" 문단을 "로그아웃 후 복사해 둔 쿠키도 401" 로 바꿨다. `@Tag` 설명에 토큰 갱신 / 로그아웃을 추가했다.
+
+### 완료 — 5단계 로그아웃 / Refresh Token 항목 (2026-09-22)
+
+```text
+1  V4 테이블 + 발급 (로그인 시 쿠키)          ✅
+2  쿠키가 브라우저에 붙는 것 확인              ✅
+3  회전 (/api/auth/refresh)                  ✅
+4  재사용 탐지 (family 일괄 무효화)           ✅
+5  로그아웃 (무효화 + 쿠키 삭제)              ✅  5-1 Path / 5-2-A 뼈대 / 5-2-B DB 무효화
+```
+
+**`Refresh Token (HttpOnly Cookie) + 로그아웃` 항목이 완료됐다.** 설계에서 범위 밖으로 둔 것은 그대로 남는다 — 만료 행 정리 스케줄러(TODO), 프론트의 동시 갱신 묶기(Part B), 부분 유니크 인덱스로 "family 당 living 하나" 불변식을 DB 가 강제하는 것(도입하지 않음).
+
+Phase 2 는 끝나지 않았다. 다음 항목은 `[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사` 다.
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 

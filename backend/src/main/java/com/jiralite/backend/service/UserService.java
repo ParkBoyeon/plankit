@@ -137,5 +137,9 @@ public class UserService {
         return new TokenResult(accessToken, result.rawToken());
     }
 
+    public void logout(String rawToken) {
+        refreshTokenService.revoke(rawToken);
+    }
+
 
 }

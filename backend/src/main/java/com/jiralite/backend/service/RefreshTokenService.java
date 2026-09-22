@@ -88,4 +88,35 @@ public class RefreshTokenService {
 
         return new RotateResult(newRawToken, userId);
     }
+
+    public void revoke(String rawToken) {
+        if (rawToken == null) {
+            log.info("logout: not exist cookie");
+            return;
+        }
+        String tokenHash = refreshTokenProvider.hash(rawToken);
+        RefreshToken refreshToken = refreshTokenMapper.findByTokenHash(tokenHash);
+        if (refreshToken == null) {
+            log.info("logout: not found");
+            return;
+        }
+
+        int hang = refreshTokenMapper.revokeFamily(refreshToken.getFamilyId());
+
+        String reason;
+        if (refreshToken.getRevokedAt() != null) {
+            reason = "revoked";
+        }
+        else if (refreshToken.getUsedAt() != null) {
+            reason = "used";
+        }
+        else if (refreshToken.isExpired()) {
+            reason = "expired";
+        }
+        else {
+            reason = "living";
+        }
+
+        log.info("logout: reason={}, familyId={}, revoked={}", reason, refreshToken.getFamilyId(), hang);
+    }
 }

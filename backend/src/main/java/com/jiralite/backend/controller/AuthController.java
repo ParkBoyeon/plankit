@@ -13,10 +13,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.Duration;
+
 @RestController
 @RequestMapping("/api/auth")
 @RequiredArgsConstructor
-@Tag(name = "Auth", description = "회원가입 / 로그인")
+@Tag(name = "Auth", description = "회원가입 / 로그인 / 토큰 갱신 / 로그아웃")
 public class AuthController {
     private static final String REFRESH_TOKEN_COOKIE = "refreshToken";
     private final UserService userService;
@@ -60,18 +62,12 @@ public class AuthController {
     }
 
     private void addRefreshTokenCookie(HttpServletResponse httpServletResponse, String rawToken) {
-        ResponseCookie responseCookie = ResponseCookie.from(REFRESH_TOKEN_COOKIE, rawToken)
-                .httpOnly(true)
-                .secure(authProperties.cookie().secure())
-                .path("/api/auth")
-                .maxAge(authProperties.refreshTokenExpiration())
-                .sameSite("Lax")
-                .build();
+        ResponseCookie responseCookie = refreshTokenCookie(rawToken, authProperties.refreshTokenExpiration());
         httpServletResponse.addHeader(HttpHeaders.SET_COOKIE, responseCookie.toString());
     }
 
     @Operation(
-            summary = "Access Token 갱신 (4단계: 회전 + 새 Access Token 발급 + 재사용 탐지)",
+            summary = "Access Token 갱신 (회전 + 재사용 탐지)",
             description = """
                     HttpOnly 쿠키로 받은 Refresh Token으로 새 Access Token을 발급받는다.
                     요청 body는 없으며 Authorization 헤더도 보지 않는다. 인증 수단은 쿠키뿐이다.
@@ -117,8 +113,8 @@ public class AuthController {
                     후자는 탭을 여러 개 열어둔 정상 사용자에게서 흔히 발생하며, 무효화하면 그 사용자가
                     아무 잘못 없이 로그아웃된다. 폐기됨 / 해시 불일치 / 만료도 무효화하지 않는다.
 
-                    현재 구현 범위(4단계): 회전 + 새 Access Token 발급 + 재사용 탐지까지다.
-                    쿠키를 명시적으로 폐기하는 로그아웃은 아직 없다(5단계).
+                    로그아웃한 뒤에는 그 family가 무효화되어 있으므로, 로그아웃 전에 복사해 둔 쿠키로
+                    호출해도 401이다. 로그아웃은 POST /api/auth/logout을 본다.
                     """
     )
     @PostMapping("/refresh")
@@ -128,9 +124,59 @@ public class AuthController {
         TokenResult tokenResult = userService.reissue(refreshToken);
         addRefreshTokenCookie(httpServletResponse, tokenResult.refreshToken());
 
-
         return ApiResponse.success(TokenResponse.of(tokenResult.accessToken()));
+    }
 
+    @Operation(
+            summary = "로그아웃",
+            description = """
+                    HttpOnly 쿠키로 받은 Refresh Token의 family를 서버에서 무효화하고, 브라우저의 쿠키를
+                    삭제한다(같은 이름·Path의 쿠키를 Max-Age=0으로 덮어쓴다). 요청 body는 없다.
+
+                    인증 수단은 쿠키뿐이며 Authorization 헤더는 보지 않는다. Access Token이 만료된 상태에서도
+                    로그아웃할 수 있어야 하므로 이 엔드포인트는 Security 체인에서 permitAll이다.
+                    만료되었거나 잘못된 Access Token을 헤더에 실어 보내도 거절되지 않는다.
+
+                    무효화 단위는 토큰 하나가 아니라 family(로그인 1회)다. 다른 탭에서 방금 갱신이 일어나
+                    내민 쿠키가 이미 회전된 옛 토큰이어도, 그 family에서 살아 있는 토큰이 함께 무효화된다.
+                    다른 기기의 로그인(다른 family)에는 영향이 없다.
+
+                    항상 200이다 — 로그아웃은 멱등하다. 쿠키 없음 / 알 수 없는 토큰 / 이미 무효화됨 /
+                    이미 사용됨 / 만료 모두 200이며, 삭제 쿠키도 매번 내려간다. 목표는 "이 세션이 살아 있지
+                    않은 상태"이고 그 상태는 이미 달성되었기 때문이다. 어느 경우였는지는 서버 로그에만 남는다.
+                    옛 토큰으로 온 로그아웃은 재사용 탐지(탈취 경보)로 취급하지 않는다.
+
+                    DB 장애 등으로 무효화 자체가 실패하면 500이며, 이때는 쿠키를 삭제하지 않는다.
+                    같은 쿠키로 다시 시도할 수 있게 하기 위해서다.
+
+                    이미 발급된 Access Token은 만료(최대 30분)까지 유효하다. 무상태 검증의 대가이며,
+                    프론트는 로그아웃 시 메모리의 Access Token을 함께 버려야 한다.
+
+                    Swagger UI에서는 쿠키가 자동으로 실리므로 로그인 후 그대로 호출하면 된다.
+                    refreshToken 입력칸은 비워 둔다.
+                    """
+    )
+    @PostMapping("/logout")
+    public ApiResponse<Void> logout(@CookieValue(value = REFRESH_TOKEN_COOKIE, required = false) String refreshToken,
+                                    HttpServletResponse httpServletResponse) {
+        userService.logout(refreshToken);
+
+        ResponseCookie expired = refreshTokenCookie("", Duration.ZERO);
+        httpServletResponse.addHeader(HttpHeaders.SET_COOKIE, expired.toString());
+
+        return ApiResponse.success(null);
+    }
+
+    private ResponseCookie refreshTokenCookie(String value, Duration maxAge) {
+        ResponseCookie responseCookie = ResponseCookie.from(REFRESH_TOKEN_COOKIE, value)
+                .httpOnly(true)
+                .secure(authProperties.cookie().secure())
+                .path("/api/auth")
+                .maxAge(maxAge)
+                .sameSite("Lax")
+                .build();
+
+        return responseCookie;
     }
 }
 

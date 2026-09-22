@@ -44,16 +44,20 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         return http
                 .cors(Customizer.withDefaults())
-                // CSRF disable (2026-09-02 재판단). 로그인이 Refresh Token을 HttpOnly 쿠키로
-                // 내리면서 "쿠키를 쓰지 않으므로 CSRF 표적이 아니다"는 기존 근거는 깨졌다.
-                // 그럼에도 disable을 유지하는 근거:
-                //   1. 쿠키가 실리는 경로가 Path=/api/auth/refresh 하나뿐이다.
+                // CSRF disable (2026-09-02 재판단, 2026-09-22 로그아웃 추가로 재판단).
+                // 로그인이 Refresh Token을 HttpOnly 쿠키로 내리면서 "쿠키를 쓰지 않으므로
+                // CSRF 표적이 아니다"는 기존 근거는 깨졌다. 그럼에도 disable을 유지하는 근거:
+                //   1. 쿠키가 실리는 경로는 Path=/api/auth 하위뿐이다. 쿠키를 읽는 핸들러는
+                //      refresh와 logout 둘이며, login/signup은 쿠키를 읽지 않아 표적이 아니다.
                 //      다른 모든 API는 여전히 Authorization 헤더로만 인증한다.
                 //   2. SameSite=Lax가 크로스사이트 POST에 쿠키를 실지 않는다.
-                //   3. 강제로 refresh가 불려도 새 Access Token은 응답 body로 나가고
-                //      CORS가 다른 Origin의 응답 읽기를 막는다. 강제 회전 정도가 피해의 상한이다.
-                // 다시 재판단할 시점: 로그아웃(5단계). CSRF로 호출되면 강제 로그아웃이라는
-                // 실제 피해가 생기므로, Path와 SameSite로 어디까지 막히는지 그때 다시 정리한다.
+                //      (Lax는 GET 최상위 이동에는 쿠키를 싣는다. 쿠키를 읽는 핸들러는 POST만 둔다.)
+                //   3. refresh: 강제로 불려도 새 Access Token은 응답 body로 나가고 CORS가
+                //      다른 Origin의 응답 읽기를 막는다. 강제 회전 정도가 피해의 상한이다.
+                //   4. logout: 응답을 읽을 필요가 없어 3번이 성립하지 않는다. 남는 위험은
+                //      같은 사이트의 다른 Origin(서브도메인 등)에서 오는 요청이며, 피해 상한은
+                //      강제 로그아웃이다. 이 잔여 위험은 수용한다. 같은 사이트를 신뢰할 수 없는
+                //      환경이 되면 Origin 헤더 확인이나 커스텀 헤더 요구를 검토한다.
                 .csrf(csrf -> csrf.disable())
                 .formLogin(formLogin -> formLogin.disable())
                 .httpBasic(httpBasic -> httpBasic.disable())
@@ -64,6 +68,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/auth/signup").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/refresh").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/logout").permitAll()
                         .requestMatchers("/swagger-ui.html").permitAll()
                         .requestMatchers("/swagger-ui/**").permitAll()
                         .requestMatchers("/api-docs/**").permitAll()

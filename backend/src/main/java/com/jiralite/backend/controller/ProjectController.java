@@ -1,6 +1,8 @@
 package com.jiralite.backend.controller;
 
 import com.jiralite.backend.dto.ApiResponse;
+import com.jiralite.backend.dto.PageQuery;
+import com.jiralite.backend.dto.PageResponse;
 import com.jiralite.backend.dto.ProjectRequest;
 import com.jiralite.backend.dto.ProjectResponse;
 import com.jiralite.backend.security.AuthUser;
@@ -10,10 +12,9 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/projects")
@@ -27,12 +28,16 @@ public class ProjectController {
             description = """
                     일반 사용자는 소유하거나 멤버인 프로젝트만, ADMIN은 전체 프로젝트를 받는다.
                     ownerId로 내가 소유자인지(수정 / 삭제 / 멤버 관리 가능 여부) 판단할 수 있다.
-                    아직 정렬과 Pagination이 없다.
+
+                    Pagination: page(0부터, 기본 0, 최대 10000) / size(기본 20, 1~100).
+                    data는 { content, page, size, totalElements, totalPages, hasNext } 이다.
+                    정렬은 시작일 → 종료일 → 생성일 → id 순으로 고정이다.
                     """
     )
     @GetMapping
-    public ApiResponse<List<ProjectResponse>> findAll(@AuthenticationPrincipal AuthUser user) {
-        return ApiResponse.success(projectService.findAll(user));
+    public ApiResponse<PageResponse<ProjectResponse>> findAll(@Valid @ParameterObject @ModelAttribute PageQuery pageQuery,
+                                                              @AuthenticationPrincipal AuthUser user) {
+        return ApiResponse.success(projectService.findAll(user, pageQuery));
     }
 
     @Operation(

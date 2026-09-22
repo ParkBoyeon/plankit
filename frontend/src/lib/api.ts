@@ -22,4 +22,17 @@ export interface ApiResponse<T> {
   error: ApiError | null
 }
 
+// 목록 API 의 data 형태 (backend PageResponse)
+export interface PageResponse<T> {
+  content: T[]
+  page: number
+  size: number
+  totalElements: number
+  totalPages: number
+  hasNext: boolean
+}
+
+// 서버 size 상한(PageQuery.MAX_SIZE). Part A 화면은 페이지 UI 없이 첫 페이지를 최대 크기로 가져온다
+export const MAX_PAGE_SIZE = 100
+
 export default api

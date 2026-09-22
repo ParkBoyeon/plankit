@@ -1,6 +1,8 @@
 package com.jiralite.backend.service;
 
 import com.jiralite.backend.domain.Project;
+import com.jiralite.backend.dto.PageQuery;
+import com.jiralite.backend.dto.PageResponse;
 import com.jiralite.backend.dto.ProjectRequest;
 import com.jiralite.backend.dto.ProjectResponse;
 import com.jiralite.backend.exception.ProjectForbiddenException;
@@ -30,15 +32,25 @@ public class ProjectService {
     private final ProjectMapper projectMapper;
     private final ProjectMemberMapper projectMemberMapper;
 
-    // ADMIN 은 전체, 그 외는 소유하거나 멤버인 것만. 목록 필터링은 SQL 에서 한다.
-    public List<ProjectResponse> findAll(AuthUser user) {
-        List<Project> projects = user.isAdmin()
-                ? projectMapper.findAll()
-                : projectMapper.findAllAccessibleBy(user.id());
+    // ADMIN 은 전체, 그 외는 소유하거나 멤버인 것만. 목록 필터링과 페이지 자르기는 SQL 에서 한다.
+    public PageResponse<ProjectResponse> findAll(AuthUser user, PageQuery pageQuery) {
+        int limit = pageQuery.getSize();
+        long offset = pageQuery.getOffset();
 
-        return projects.stream()
+        List<Project> projects;
+        long total;
+        if (user.isAdmin()) {
+            projects = projectMapper.findAll(limit, offset);
+            total = projectMapper.countAll();
+        } else {
+            projects = projectMapper.findAllAccessibleBy(user.id(), limit, offset);
+            total = projectMapper.countAccessibleBy(user.id());
+        }
+
+        List<ProjectResponse> content = projects.stream()
                 .map(ProjectResponse::from)
                 .toList();
+        return PageResponse.of(content, pageQuery, total);
     }
 
     public ProjectResponse findById(Long id, AuthUser user) {

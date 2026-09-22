@@ -2,6 +2,8 @@ package com.jiralite.backend.service;
 
 import com.jiralite.backend.domain.Task;
 import com.jiralite.backend.domain.TaskStatus;
+import com.jiralite.backend.dto.PageQuery;
+import com.jiralite.backend.dto.PageResponse;
 import com.jiralite.backend.dto.TaskRequest;
 import com.jiralite.backend.dto.TaskResponse;
 import com.jiralite.backend.dto.TaskSearchCondition;
@@ -26,10 +28,15 @@ public class TaskService {
     private final ProjectMemberMapper projectMemberMapper;
 
     // 조회자 정보는 검색 조건 객체에 싣지 않고 별도 인자로 넘긴다 (TaskSearchCondition 주석 참조).
-    public List<TaskResponse> search(TaskSearchCondition condition, AuthUser user) {
-        return taskMapper.search(condition, user.id(), user.isAdmin()).stream()
+    public PageResponse<TaskResponse> search(TaskSearchCondition condition, PageQuery pageQuery, AuthUser user) {
+        List<TaskResponse> content = taskMapper
+                .search(condition, user.id(), user.isAdmin(), pageQuery.getSize(), pageQuery.getOffset())
+                .stream()
                 .map(TaskResponse::from)
                 .toList();
+        long total = taskMapper.count(condition, user.id(), user.isAdmin());
+
+        return PageResponse.of(content, pageQuery, total);
     }
 
     public TaskResponse findById(Long id, AuthUser user) {

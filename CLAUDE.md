@@ -224,7 +224,7 @@ npm run format           # prettier --write src/
 cd backend
 docker compose up -d     # starts PostgreSQL on localhost:5434
 ./gradlew bootRun        # Spring Boot app on localhost:8092
-./gradlew test           # run backend tests
+./gradlew test           # run backend tests (Docker 필요 — Testcontainers 가 PostgreSQL 컨테이너를 띄운다. 로컬 개발 DB 는 쓰지 않는다)
 ./gradlew test --tests "com.jiralite.backend.BackendApplicationTests"
 ```
 

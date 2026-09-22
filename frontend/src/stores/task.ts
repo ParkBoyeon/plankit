@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import api, { type ApiResponse } from '@/lib/api.ts'
+import api, { type ApiResponse, type PageResponse, MAX_PAGE_SIZE } from '@/lib/api.ts'
 
 /**
  * 인터페이스 영역
@@ -27,8 +27,10 @@ export const useTaskStore = defineStore('task', () => {
 
   // action — 조회
   async function fetchTasks() {
-    const response = await api.get<ApiResponse<Task[]>>('/tasks')
-    tasks.value = response.data.data
+    const response = await api.get<ApiResponse<PageResponse<Task>>>('/tasks', {
+      params: { size: MAX_PAGE_SIZE },
+    })
+    tasks.value = response.data.data.content
   }
 
   // actions

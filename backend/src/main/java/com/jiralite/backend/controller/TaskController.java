@@ -1,5 +1,7 @@
 package com.jiralite.backend.controller;
 import com.jiralite.backend.dto.ApiResponse;
+import com.jiralite.backend.dto.PageQuery;
+import com.jiralite.backend.dto.PageResponse;
 import com.jiralite.backend.dto.TaskRequest;
 import com.jiralite.backend.dto.TaskResponse;
 import com.jiralite.backend.dto.TaskSearchCondition;
@@ -14,8 +16,6 @@ import lombok.RequiredArgsConstructor;
 import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/tasks")
@@ -39,13 +39,18 @@ public class TaskController {
                     같은 정렬 값끼리는 id 순이다.
 
                     참여하지 않은 projectId로 거르면 빈 목록이다(존재 여부를 알려주지 않는다).
-                    목록에 없는 값(예: status=FOO)은 400 VALIDATION_FAILED. Pagination은 아직 없다(Phase 4).
+                    목록에 없는 값(예: status=FOO)은 400 VALIDATION_FAILED.
+
+                    Pagination: page(0부터, 기본 0, 최대 10000) / size(기본 20, 1~100).
+                    data는 { content, page, size, totalElements, totalPages, hasNext } 이다.
+                    totalElements는 같은 검색 조건의 전체 개수다. 동률은 id로 고정되어 페이지를 넘겨도 순서가 흔들리지 않는다.
                     """
     )
     @GetMapping
-    public ApiResponse<List<TaskResponse>> search(@Valid @ParameterObject @ModelAttribute TaskSearchCondition condition,
-                                                  @AuthenticationPrincipal AuthUser user) {
-        return ApiResponse.success(taskService.search(condition, user));
+    public ApiResponse<PageResponse<TaskResponse>> search(@Valid @ParameterObject @ModelAttribute TaskSearchCondition condition,
+                                                          @Valid @ParameterObject @ModelAttribute PageQuery pageQuery,
+                                                          @AuthenticationPrincipal AuthUser user) {
+        return ApiResponse.success(taskService.search(condition, pageQuery, user));
     }
 
     @Operation(

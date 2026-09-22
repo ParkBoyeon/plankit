@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import api, { type ApiResponse } from '@/lib/api.ts'
+import api, { type ApiResponse, type PageResponse, MAX_PAGE_SIZE } from '@/lib/api.ts'
 
 /**
  * 인터페이스 영역
@@ -25,8 +25,10 @@ export const useProjectStore = defineStore('project', () => {
 
   // action — 조회
   async function fetchProjects() {
-    const response = await api.get<ApiResponse<Project[]>>('/projects')
-    projects.value = response.data.data
+    const response = await api.get<ApiResponse<PageResponse<Project>>>('/projects', {
+      params: { size: MAX_PAGE_SIZE },
+    })
+    projects.value = response.data.data.content
   }
 
   // action — 추가

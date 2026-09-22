@@ -41,12 +41,84 @@ Phase 1 — Backend 기반 (완료, 2026-08-14 전환)
 ## 남은 작업
 
 ```text
-1. Pagination — GET /api/projects, GET /api/tasks          ⏳  (Claude Code)
+1. Pagination — GET /api/projects, GET /api/tasks          ✅  (Claude Code, 2026-09-22)
   ↓
-2. Integration Test (Testcontainers)                        ⏳  (Claude Code)
+2. Integration Test (Testcontainers)                        ✅  (Claude Code, 2026-09-22) — 50개 통과
   ↓
 3. Docker — Frontend / Backend / PostgreSQL 한 번에 실행     ⏳  (사용자)
 ```
+
+## Phase 4 기록
+
+### 완료 — 1. Pagination (2026-09-22)
+
+위임받은 결정(추천 기본값):
+
+- **offset 방식** — 로드맵 예시 `?page=0&size=20`. page 0 부터, size 기본 20 / 1~100, page 최대 10000
+  - size 상한이 없으면 `size=100000` 으로 사실상 전체를 가져가 Pagination 의 의미가 없다
+  - page 상한은 offset 의 본질적 비용 때문이다 — OFFSET 이 커질수록 DB 가 앞의 행을 읽고 버린다. 깊은 페이지가 필요해지면 cursor(keyset) 방식을 검토한다
+  - offset 은 `long` 으로 계산한다(`page * size` int 오버플로)
+- **응답** — `data` 가 배열에서 `{ content, page, size, totalElements, totalPages, hasNext }` 로 바뀌었다(`PageResponse`). **프론트 store 를 함께 고쳤다** — Part A 화면은 페이지 UI 없이 첫 페이지를 최대 크기(100)로 가져온다
+- **개수 쿼리는 목록과 같은 조건 조각을 공유한다** — `TaskMapper.xml` 의 `<sql id="searchFromWhere">`, `ProjectMapper.xml` 의 `<sql id="accessibleByUser">`. 조건을 두 벌로 쓰면 `totalElements` 와 목록이 어긋난다(예: 권한 필터가 한쪽에만 걸려 남의 Task 개수가 새어 나감)
+- **정렬 끝에 id** — Task 는 Phase 3 에서 이미 `T.ID` 를 붙였고, Project 는 이번에 `P.ID` 를 추가했다. 없으면 같은 정렬 값끼리의 순서가 요청마다 달라져 페이지 경계에서 중복 / 누락이 생긴다
+- 두 쿼리(목록 / 개수)는 별도 문장이라 그 사이 데이터가 바뀌면 드물게 어긋날 수 있다(READ COMMITTED). 화면 표시용 값으로 보고 한 스냅샷으로 묶지 않았다
+- `PageQuery` 와 `TaskSearchCondition` 을 별도 `@ModelAttribute` 로 받는다. 같은 쿼리 스트링에서 각자 필요한 필드만 바인딩된다
+
+### 완료 — 2. Integration Test (2026-09-22)
+
+**구성**
+
+```text
+TestcontainersConfiguration   postgres:16-alpine + @ServiceConnection (개발 DB 와 같은 16)
+                              → datasource 가 컨테이너로 바뀌고 Flyway 가 V1~V7 을 빈 DB 에 처음부터 적용
+IntegrationTestSupport        @SpringBootTest + MockMvc — Security 필터 체인 / JWT / 예외 핸들러 / MyBatis 를 모두 실제로 태운다
+                              인증은 실제 회원가입 → 로그인 토큰. 테스트용 우회 인증을 두지 않는다
+```
+
+- **로컬 개발 DB(5434)를 더 이상 쓰지 않는다.** 이전 `BackendApplicationTests` 는 개발 DB 에 붙어 DB 가 꺼져 있으면 실패했고 개발 데이터를 건드릴 수 있었다. 첫 실행에서 테스트 로그로 `jdbc:postgresql://localhost:<임의포트>/test` 와 `Successfully applied 7 migrations` 를 확인했다 — **빌드 성공만으로는 어디에 붙었는지 알 수 없어서** 따로 확인했다
+- **격리는 고유한 데이터로.** 테스트마다 사용자 / Project / Task 이름을 고유하게 만들고, 조회는 그 테스트가 만든 projectId 로 거른다. HTTP 레벨 테스트에서 `@Transactional` 롤백은 요청 처리 트랜잭션에 적용되지 않아 격리 수단이 되지 못한다
+- ADMIN 은 테스트 안에서 JDBC 로 승격한다 — 재로그인 없이 같은 토큰이 ADMIN 으로 동작하는 것 자체가 "role 을 매 요청 DB 에서 읽는다" 는 Phase 2 결정의 검증이다
+- **Transaction 테스트는 실패 주입이 필요해 `TaskMapper` 를 `@MockitoBean` 으로 바꾼다.** bean 구성이 달라 별도 컨텍스트(컨테이너)로 돈다. 그래서 이 클래스는 Task 를 만들지 않는 시나리오(멤버 제거)만 다룬다
+
+**테스트 목록 (50개)**
+
+```text
+Auth (4)            로그인 토큰 / 쿠키 속성, 틀린 비밀번호 401 + 쿠키 없음, 토큰 없음 / 위조 401,
+                    USER 관리자 API 403 → 승격 후 같은 토큰 200
+RefreshToken (8)    회전, 쿠키 없음 401, 재사용 → family 전체 무효화, 다른 family 무영향,
+                    로그아웃 삭제 쿠키 + 복사본 서버 무효화, 옛 쿠키 로그아웃 → 현재 쿠키도 무효,
+                    로그아웃 멱등(없음 / 엉터리 / 두 번), 로그아웃 permitAll
+ProjectOwnership(4) 소유자 = 토큰(body ownerId 무시), 남의 것 404 ×3 + DB 불변, 목록 필터 / ADMIN 전체, ADMIN 수정 시 소유자 유지
+ProjectMember (6)   멤버 읽기 200 / 관리 403 ×3, 비참여자 404, 참여자 순서, 추가 실패(중복 / 소유자 409, 없는 아이디 404, 대소문자),
+                    제거 → 접근 차단 + 담당 해제(소유자 담당 유지), 제거 멱등
+Task (7)            남의 Project 에 생성 404, 남의 Task 404 ×4 + DB 불변, 남의 Project 로 이동 404 + DB 불변,
+                    멤버의 Task 쓰기, 담당자 자격(외부인 / 비참여 ADMIN 400), PATCH 는 상태만 + updated_at, PATCH 검증 400
+TaskSearch (12)     keyword 대소문자 / 설명, % _ 글자 취급, 공백 무시, 필터 6종 + AND, 생성일 범위 양 끝 포함,
+                    Priority 의미 순서, DueDate NULLS LAST(양방향), UpdatedAt, 정렬 화이트리스트 / SQL 조각 400 + 고정 문구,
+                    잘못된 값 / 범위 역전 400, ?admin=true&viewerId 위조 무시, 멤버 / ADMIN 검색 범위
+Pagination (7)      25건 10/10/5 메타데이터 + 범위 밖 페이지, 동률 정렬에서 페이지 합집합 중복·누락 없음(3개 정렬),
+                    totalElements 가 필터 / 권한 반영, 기본값 20, 경계 400(size 0·101·abc, page -1·10001), Project 목록
+Transaction (1)     멤버 제거 중 담당 해제 실패 → 멤버 삭제 롤백
+BackendApplication  컨텍스트 기동
+```
+
+**테스트가 실제로 잡는지 확인 (의도적 결함 주입, 2026-09-22)**
+
+처음부터 전부 통과했기 때문에, 테스트가 무언가를 검사하는지 코드를 세 군데 일부러 망가뜨려 확인했다.
+
+```text
+ProjectService 읽기 검사를 항상 통과(true ||)   → 6개 실패 (Ownership / Member / Task 의 404 계열)
+LIKE 이스케이프 제거                            → 1개 실패 (% _ 글자 취급)
+ProjectMemberService.remove 의 @Transactional 제거 → 1개 실패 (롤백)
+```
+
+세 곳 모두 되돌린 뒤 50개 통과, 두 파일이 커밋된 내용과 diff 없음을 확인했다.
+
+**테스트로 고정하지 않은 것**
+
+- Access Token 만료 → 401 → 갱신 → 재시도 — 시계를 조작해야 한다(30분). 필요하면 짧은 만료 프로파일로 추가
+- 동시성 — refresh 동시 회전 race(4단계에서 psql 로 재현한 것), 멤버 중복 추가 경합. 멀티스레드 테스트가 필요하다
+- 3-3-B 의 rotate() 롤백(INSERT 실패 시 UPDATE 롤백) — `RefreshTokenMapper` 를 mock 하면 로그인 자체가 안 되어 이번 방식으로는 어렵다. spy 로 특정 호출만 실패시키는 방식을 검토
 
 ## Phase 3 기록 요약 (완료, 2026-09-22)
 

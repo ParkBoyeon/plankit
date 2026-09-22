@@ -16,7 +16,14 @@ public interface TaskMapper {
      */
     List<Task> search(@Param("c") TaskSearchCondition condition,
                       @Param("viewerId") Long viewerId,
-                      @Param("admin") boolean admin);
+                      @Param("admin") boolean admin,
+                      @Param("limit") int limit,
+                      @Param("offset") long offset);
+
+    // search 와 같은 FROM + WHERE 조각을 쓴다
+    long count(@Param("c") TaskSearchCondition condition,
+               @Param("viewerId") Long viewerId,
+               @Param("admin") boolean admin);
 
     Task findById(Long id);
 

@@ -25,8 +25,8 @@
           그게 SQL injection 이 나는 전형적인 지점이다.
         - 같은 정렬 값끼리의 순서가 매번 바뀌지 않도록 마지막에 T.ID 를 붙인다 (Phase 4 Pagination 에서 중요해진다).
     -->
-    <select id="search" resultType="Task">
-        SELECT <include refid="taskColumns"/>
+    <!-- 목록(search)과 개수(count)가 공유하는 FROM + WHERE. 조건을 두 벌로 쓰면 totalElements 와 목록이 어긋난다 -->
+    <sql id="searchFromWhere">
         FROM TASKS T
         JOIN PROJECTS P ON P.ID = T.PROJECT_ID
         <where>
@@ -69,6 +69,16 @@
                 AND T.CREATED_AT &lt; CAST(#{c.createdTo} AS DATE) + 1
             </if>
         </where>
+    </sql>
+
+    <select id="count" resultType="long">
+        SELECT COUNT(*)
+        <include refid="searchFromWhere"/>
+    </select>
+
+    <select id="search" resultType="Task">
+        SELECT <include refid="taskColumns"/>
+        <include refid="searchFromWhere"/>
         ORDER BY
         <choose>
             <when test="c.sort.name() == 'UPDATED_AT'">T.UPDATED_AT</when>
@@ -90,6 +100,7 @@
             <when test="c.direction.name() == 'ASC'">ASC</when>
             <otherwise>DESC</otherwise>
         </choose>
+        LIMIT #{limit} OFFSET #{offset}
     </select>
 
     <select id="findById" resultType="Task">

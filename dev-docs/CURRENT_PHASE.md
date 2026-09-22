@@ -22,21 +22,47 @@ Jira Lite
 Part A — 핵심 Backend
 
 현재 Phase:
-Phase 2 — 인증 / 인가
+Phase 3 — Task 핵심 CRUD / Search / Filter / Sort
 
 이전 Phase:
+Phase 2 — 인증 / 인가 (완료, 2026-09-22 전환)
 Phase 1 — Backend 기반 (완료, 2026-08-14 전환)
 ```
 
+**2026-09-22 Phase 2 → Phase 3 전환 (사용자 승인).** Phase 3 구현은 사용자 요청으로 Claude Code 가 전부 작성한다 (CLAUDE.md "사용자가 명시적으로 요청한 경우에만 백엔드 코드를 작성한다").
+
 ## 현재 목표
 
-> 인증되지 않은 요청과 권한 없는 요청을 구분해서 차단할 수 있다.
+> 인증/인가가 적용된 상태에서 Task 의 핵심 조회 기능(검색 / 필터 / 정렬)까지 완성한다.
 
-스키마가 아직 작을 때(`projects` / `tasks` 두 개) User와 권한 구조를 먼저 도입한다. (`PROJECT_ROADMAP.md` §4-A Phase 2 / Phase 2-A)
+모든 신규 API 는 처음부터 Ownership / Role 규칙을 포함한다 — 일반 사용자는 자기 데이터만, ADMIN 은 전체. (`PROJECT_ROADMAP.md` §4-A Phase 3)
 
 ## 남은 작업
 
-Phase 2 범위. 순서는 로드맵 §4-A Phase 2의 구현 순서를 따른다.
+Phase 3 범위. Tag / Checklist 등 부가 기능은 Part B 로 미룬다.
+
+```text
+핵심 CRUD 점검 (Ownership / Role 적용)     ⏳  Phase 2-A 에서 Project / Task 전체에 적용됨 — 점검만 남음
+  ↓
+상태(Status) 변경 API                      ⏳
+  ↓
+검색 — 제목 / 설명                          ⏳
+  ↓
+필터 — Status / Priority / Project / Due Date / Created Date   ⏳
+       Assignee                             ❓ 스키마에 담당자 개념이 없음 — 범위 결정 필요
+  ↓
+정렬 — Created At / Priority / Due Date     ⏳
+       Updated At                           ⏳ updated_at 컬럼 없음 — V6 필요
+```
+
+**로드맵과 현재 스키마의 차이 (2026-09-22 확인)**
+
+- **Assignee** — `tasks` 에 담당자 컬럼이 없다. 게다가 현재 구조는 Project 소유자 한 명만 접근 가능해 멤버십 없이 Assignee 를 두면 사실상 항상 소유자 본인이다. 멤버십 도입(범위 확대) / 이번 Phase 제외 / 보류 중 사용자 결정이 필요하다
+- **Updated At** — `updated_at` 컬럼이 없다. V6 migration 으로 추가한다
+
+## Phase 2 기록 (완료, 2026-09-22)
+
+### Phase 2 작업 순서
 
 ```text
 users 테이블 (V2 Migration)              ✅ 완료
@@ -62,7 +88,7 @@ Refresh Token (HttpOnly Cookie) + 로그아웃   ✅ 완료 (회전 + 재사용 
 [Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사   ✅ 완료 (2026-09-22, 실제 요청 검증 완료)
 ```
 
-**Phase 2 의 모든 항목이 완료됐다 (2026-09-22).** 아래 "완료 — Phase 2-A Ownership / Phase 2 완료 판단" 참조. Phase 전환은 사용자 승인 후에 한다.
+**Phase 2 의 모든 항목이 완료됐다 (2026-09-22).** 아래 "완료 — Phase 2-A Ownership / Phase 2 완료 판단" 참조. 같은 날 사용자 승인으로 Phase 3 으로 전환했다.
 
 **`Authentication (인증)`은 JWT 검증 필터 4단계에 포함되어 완료했다** (2026-08-31, 사용자 확인). 4단계에서 `SecurityContext`를 채우고 컨트롤러가 `@AuthenticationPrincipal`로 사용자를 받는 것까지 끝나, 별도 항목으로 남은 작업이 없다. 로드맵 §4-A Phase 2의 구현 순서에서 두 항목의 경계가 명시되지 않았던 부분을 여기서 정리한다 — **다음 작업은 Authorization이다.**
 
@@ -74,7 +100,7 @@ Refresh Token이 존재하는 이유는 Access Token이 **거절당하기 때문
 
 Refresh Token 테이블이 V4를 쓰게 되므로 Phase 2-A의 `projects.owner_id`는 V5가 된다.
 
-## Phase 2 진행 상황
+### Phase 2 진행 상황
 
 ### 완료 — `users` 테이블 (`V2__add_users.sql`)
 
@@ -3388,9 +3414,9 @@ axios는 응답 헤더 키를 소문자로 정규화한다.
 ```text
 Backend 기반          ✅ 완료
   ↓
-인증 / 인가          ← 현재 Phase
+인증 / 인가          ✅ 완료 (2026-09-22)
   ↓
-Task 핵심 CRUD / Search / Filter / Sort
+Task 핵심 CRUD / Search / Filter / Sort   ← 현재 Phase
   ↓
 Pagination
   ↓

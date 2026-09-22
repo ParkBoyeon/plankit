@@ -109,9 +109,17 @@ B 의 refresh 토큰을 DB 에서 무효화 + 401 유도 → /login?expired=1 + 
 
 **레이아웃** — `App.vue` 의 본문 좌우 여백(`pl-80 pr-80`, 각 320px)이 1280px 화면에서 본문을 약 400px 로 만든다. 전역 레이아웃은 기존 설계라 두고, Task 검색만 필터 2열 + 표 가로 스크롤로 맞췄다(1280 / 1920 스크린샷 확인). 다른 화면(Kanban 카드 폭 등)도 같은 이유로 좁다 — 레이아웃 조정은 Part B(UX 개선) 범위로 둔다.
 
-**검증 중 발견 — 미수정 (백엔드)**
+**검증 중 발견 → 수정 — Task 가 있는 Project 삭제가 500 이던 문제 (2026-09-22, 사용자 결정: 409)**
 
-- 소속 Task 가 있는 Project 를 삭제하면 `tasks.project_id` FK 에 걸려 `DataIntegrityViolationException` → catch-all **500 "서버 오류"** 가 된다. Swagger 설명에는 "FK 제약에 걸린다" 고만 되어 있다. 409(예: `PROJECT_HAS_TASKS`)로 바꿀지, Task 를 함께 지울지는 결정이 필요하다
+소속 Task 가 있으면 `tasks.project_id` FK 에 걸려 `DataIntegrityViolationException` → catch-all **500 "서버 오류"** 였다. Task 를 함께 지우는 대신 **409 `PROJECT_HAS_TASKS`** 로 거절하기로 했다.
+
+- **두 겹으로 막는다.** 삭제 전 `existsByProjectId` 로 확인해 명확한 409 를 주고, 확인과 DELETE 사이에 Task 가 생기는 경합은 FK 위반을 잡아 **같은 409** 로 바꾼다. 멤버 중복 추가(확인 + PK)와 같은 구조 — 확인은 응답을 위해, 제약은 최종 방어선으로
+- 권한 검사가 먼저다 — 남의 Project 는 Task 가 있어도 409 가 아니라 404(존재를 알려주지 않는다)
+- 테스트 3개 추가(54개): 409 + 아무것도 안 지워짐 → Task 삭제 후 200, 남의 Project 는 404, **FK 경합 경로**(TaskMapper mock 이 "Task 없음" 이라 답하는데 실제로는 있는 상황) → 409. FK 경합 테스트는 catch 를 잠시 빼 실패하는 것을 확인했다(의도적 결함 주입)
+- 프론트 Projects 화면은 기존 오류 표시로 서버 문구("Task가 남아 있는 프로젝트는 삭제할 수 없습니다...")를 그대로 보여준다
+
+**기타**
+
 - 개발 DB 에 테스트 계정이 남는다 — E2E 실행마다 `e2ea…` / `e2eb…` 2개, 그중 `e2ea…` 는 ADMIN 으로 승격된다
 
 ### 완료 — 1. Pagination (2026-09-22)

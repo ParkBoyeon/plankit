@@ -93,7 +93,9 @@ public class ProjectController {
             summary = "프로젝트 삭제",
             description = """
                     소유자와 ADMIN만 가능하다. 존재하지 않거나 참여하지 않은 프로젝트면 404, 멤버가 시도하면 403.
-                    멤버 목록은 함께 삭제된다. 소속 Task가 있으면 tasks.project_id의 FK 제약에 걸린다 (ON DELETE 미지정).
+                    멤버 목록은 함께 삭제된다.
+                    소속 Task가 하나라도 있으면 409 PROJECT_HAS_TASKS이며 아무것도 삭제되지 않는다.
+                    Task를 함께 지우지 않는다 — Task를 먼저 삭제한 뒤 다시 요청한다.
                     """
     )
     @DeleteMapping("/{id}")

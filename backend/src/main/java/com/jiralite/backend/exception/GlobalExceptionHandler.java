@@ -68,6 +68,20 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.error(response));
     }
 
+    @ExceptionHandler(ProjectHasTasksException.class)
+    public ResponseEntity<ApiResponse<Void>> handleProjectHasTasks(ProjectHasTasksException e) {
+        ErrorResponse response = ErrorResponse.of(
+                "PROJECT_HAS_TASKS",
+                "Task가 남아 있는 프로젝트는 삭제할 수 없습니다. Task를 먼저 삭제해 주세요."
+        );
+
+        log.warn("Project delete rejected: {}", e.getMessage());
+
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(ApiResponse.error(response));
+    }
+
     @ExceptionHandler(UserNotFoundException.class)
     public ResponseEntity<ApiResponse<Void>> handleUserNotFound(UserNotFoundException e) {
         ErrorResponse response = ErrorResponse.of(

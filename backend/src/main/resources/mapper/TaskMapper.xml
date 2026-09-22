@@ -109,6 +109,10 @@
         WHERE T.ID = #{id}
     </select>
 
+    <select id="existsByProjectId" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM TASKS WHERE PROJECT_ID = #{projectId})
+    </select>
+
     <insert id="insert" parameterType="Task">
         INSERT INTO TASKS (
             PROJECT_ID, TITLE, DESCRIPTION, STATUS, PRIORITY, DUE_DATE, ASSIGNEE_ID

@@ -75,6 +75,38 @@ class ProjectOwnershipIntegrationTest extends IntegrationTestSupport {
     }
 
     @Test
+    @DisplayName("소속 Task 가 있으면 삭제는 409 PROJECT_HAS_TASKS 이고 아무것도 지워지지 않는다")
+    void delete_withTasks_409() throws Exception {
+        TestUser owner = newUser();
+        long project = createProject(owner);
+        long task = createTask(owner, project, Map.of());
+
+        send(owner, delete("/api/projects/{id}", project))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("PROJECT_HAS_TASKS"));
+
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM projects WHERE id = ?", Long.class, project)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM tasks WHERE id = ?", Long.class, task)).isEqualTo(1);
+
+        send(owner, delete("/api/tasks/{id}", task)).andExpect(status().isOk());
+        send(owner, delete("/api/projects/{id}", project)).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM projects WHERE id = ?", Long.class, project)).isZero();
+    }
+
+    @Test
+    @DisplayName("권한 검사가 먼저다 — 남의 Project 는 Task 가 있어도 409 가 아니라 404")
+    void delete_othersProjectWithTasks_404() throws Exception {
+        TestUser owner = newUser();
+        TestUser other = newUser();
+        long project = createProject(owner);
+        createTask(owner, project, Map.of());
+
+        send(other, delete("/api/projects/{id}", project))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("PROJECT_NOT_FOUND"));
+    }
+
+    @Test
     @DisplayName("ADMIN 이 남의 Project 를 수정해도 소유자는 바뀌지 않는다")
     void adminUpdate_keepsOwner() throws Exception {
         TestUser a = newUser();

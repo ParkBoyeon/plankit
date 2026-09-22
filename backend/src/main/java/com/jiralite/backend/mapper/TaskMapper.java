@@ -27,6 +27,9 @@ public interface TaskMapper {
 
     Task findById(Long id);
 
+    // Project 삭제 가능 여부 (소속 Task 가 있으면 FK 가 막는다)
+    boolean existsByProjectId(Long projectId);
+
     void insert(Task task);
 
     void update(Task task);

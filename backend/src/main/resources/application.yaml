@@ -20,8 +20,10 @@ mybatis:
   mapper-locations: classpath:mapper/*.xml
 
   type-aliases-package: com.jiralite.backend.domain
+  type-handlers-package: com.jiralite.backend.typehandler
   configuration:
     map-underscore-to-camel-case: true  # start_date → startDate 자동 변환
+    auto-mapping-unknown-column-behavior: warning
 
 springdoc:
   api-docs:
@@ -45,3 +47,8 @@ logging:
 jwt:
   secret: ${JWT_SECRET:jira-lite-local-dev-secret-key-do-not-use-in-production}
   access-token-expiration: 30m
+
+auth:
+  refresh-token-expiration: 14d
+  cookie:
+    secure: false

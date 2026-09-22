@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.jiralite.backend.mapper.RefreshTokenMapper">
+
+    <insert id="insert">
+        INSERT INTO REFRESH_TOKENS (
+            USER_ID, TOKEN_HASH, FAMILY_ID, EXPIRES_AT
+        ) VALUES (
+            #{token.userId}, #{token.tokenHash}, #{token.familyId}, NOW() + #{ttlSeconds} * INTERVAL '1 second'
+        )
+    </insert>
+
+    <select id="findByTokenHash" resultType="RefreshToken">
+        SELECT id, user_id, token_hash, family_id, expires_at, used_at, revoked_at, created_at,
+        <![CDATA[
+            (expires_at <= NOW()) AS expired
+        ]]>
+        FROM refresh_tokens
+        WHERE token_hash = #{tokenHash}
+    </select>
+
+    <update id="markUsed">
+        UPDATE refresh_tokens
+        SET used_at = NOW()
+        WHERE id = #{id}
+            AND used_at IS NULL
+    </update>
+
+    <update id="revokeFamily">
+        UPDATE refresh_tokens
+        SET revoked_at = NOW()
+        WHERE family_id = #{familyId}
+            AND used_at IS NULL AND revoked_at IS NULL
+    </update>
+
+
+
+</mapper>

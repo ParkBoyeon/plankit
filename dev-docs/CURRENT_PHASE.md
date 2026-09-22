@@ -57,7 +57,7 @@ Authentication (인증)                    ✅ 완료 (JWT 검증 필터 4단계
   ↓
 Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검증 완료)
   ↓
-Refresh Token (HttpOnly Cookie) + 로그아웃
+Refresh Token (HttpOnly Cookie) + 로그아웃   ✅ 완료 (회전 + 재사용 탐지 + 로그아웃, 2026-09-22)
   ↓
 [Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
@@ -1364,6 +1364,7 @@ ADMIN → 관리자 기능 접근 가능          ✅  이번에
 - **로그아웃을 함께 구현한다.** 저장하기로 한 이상 거의 공짜로 따라온다 — 저장된 refresh 무효화 + 쿠키 삭제(`Max-Age=0`)
     - **이미 발급된 Access Token은 최대 30분간 살아있다.** 무상태 검증의 대가이며 없앨 수 없다. 다만 `role`을 매 요청 DB에서 읽으므로 계정 삭제/권한 강등은 즉시 반영된다
 - **쿠키 속성** — `HttpOnly` 필수(JS가 읽으면 쿠키에 담은 의미가 없다), `Path=/api/auth/refresh`로 스코프 축소, `Max-Age`는 refresh 만료와 일치
+    - → **5단계에서 `Path=/api/auth` 로 넓히기로 했다** (2026-09-22). `/api/auth/logout` 에 쿠키가 붙어야 DB 무효화가 가능하다. 아래 "결정 — 로그아웃 경로와 쿠키 `Path`" 참조
     - `Secure`는 운영 필수지만 개발 `localhost`는 http라 켜면 쿠키가 붙지 않는다. **환경별 분리가 필요하며, Swagger 노출 / `UserMapper` 로그 레벨 / `JWT_SECRET`과 같은 프로파일 묶음**이다
     - **CORS와 SameSite는 다른 기준으로 판단한다** — `localhost:5173`과 `localhost:8092`는 CORS 기준으로는 다른 Origin(포트가 다르다)이지만 SameSite는 포트를 보지 않으므로 **같은 Site**다. 개발에서 `SameSite=Lax`로 동작하는 이유가 이것이다. 모르면 원인을 못 찾는다
 - **`WebConfig`에 `allowCredentials(true)`가 필요하다.** 없으면 브라우저가 쿠키를 싣지 않는다. 프론트는 `withCredentials: true`
@@ -1373,6 +1374,1659 @@ ADMIN → 관리자 기능 접근 가능          ✅  이번에
     - **로그아웃은 다르다.** CSRF로 호출되면 강제 로그아웃이라는 실제 피해가 있다. `SameSite` + `Path`로 어디까지 막히고 무엇이 남는지 구현 시점에 정리한다
 - **만료된 행 정리(스케줄러)는 범위 밖.** TODO
 - **프론트의 동시 갱신 문제는 인지하되 이번 범위 밖.** 여러 요청이 동시에 401을 받으면 refresh를 동시에 여러 번 호출하고, 회전 때문에 서로를 무효화한다. 프론트에서 refresh 호출을 하나로 묶어야 한다 (Part B)
+
+### 완료 — Refresh Token 1단계 (V4 Migration, 2026-09-01)
+
+위 설계를 스키마로 고정한다. **이 단계에서 Java 코드는 한 줄도 쓰지 않는다.**
+
+```text
+1  V4 Migration — refresh_tokens 테이블 + TTL 설정 키    ✅ 완료
+     ↓
+2  로그인이 refresh 를 발급하고 쿠키로 내린다             ✅ 완료 (실제 요청 검증 완료)
+     ↓
+3  POST /api/auth/refresh — 검증 → 새 Access + 회전       🔁 진행 중 (3-1 완료)
+     3-1  체인 통과 + 쿠키 수신 확인                        ✅ 완료 (실제 요청 검증 완료)
+     3-2  조회 + 살아있음 판정                             ✅ 완료 (실제 요청 검증 완료)
+     3-3  회전 (used_at + 새 행 + 새 쿠키)                  "만료 → 401 → 갱신 → 재시도"가 성립하는 지점
+     ↓
+4  재사용 탐지 (family 일괄 무효화)
+     ↓
+5  로그아웃 (무효화 + 쿠키 삭제)
+```
+
+2단계를 먼저 끝내는 이유는 Access Token 때 로그인을 1·2단계로 쪼갠 것과 같다 — **쿠키가 브라우저에 붙는 것을 확인하기 전에는 3단계가 항상 401이고, 원인이 갱신 로직인지 쿠키 속성인지 구분할 수 없다.**
+
+#### 스키마
+
+```text
+refresh_tokens
+  id           BIGSERIAL PK
+  user_id      BIGINT NOT NULL  → users(id) ON DELETE CASCADE
+  token_hash   CHAR(64) NOT NULL UNIQUE      SHA-256 hex
+  family_id    UUID NOT NULL                 로그인 1회 = 1 family
+  expires_at   TIMESTAMP NOT NULL
+  used_at      TIMESTAMP                     정상 회전으로 소진됨
+  revoked_at   TIMESTAMP                     재사용 탐지 / 로그아웃으로 무효화됨
+  created_at   TIMESTAMP NOT NULL DEFAULT NOW()
+```
+
+`token_hash`가 UNIQUE 인덱스인 것이 설계의 SHA-256 결정을 그대로 드러낸다 — **쿠키 값 하나로 행을 찾아야 하므로** 결정적 해시가 필요했다. BCrypt였다면 이 `WHERE`가 성립하지 않는다.
+
+#### 결정 — `used_at` 과 `revoked_at` 을 나눈다
+
+무효화를 행 삭제로 표현하지 않는다. **삭제하면 4단계를 만들 수 없다** — 이미 쓴 토큰이 다시 왔을 때 "쓴 적 있는 토큰"과 "존재한 적 없는 토큰"이 둘 다 "행 없음"이 되어 구분되지 않는다. 전자는 탈취 신호이고 후자는 쓰레기 값인데 대응이 다르다.
+
+두 컬럼으로 나눈 이유는 **폐기 사유가 두 가지**이고 각각 다른 단계에서 읽히기 때문이다.
+
+```text
+used_at      3단계가 쓰고  →  4단계가 읽는다 (재사용 탐지)
+revoked_at   4·5단계가 쓰고 →  3단계가 읽는다 (무효화된 토큰 거절)
+```
+
+하나로 합치면 "정상적으로 소진된 것인가, 사고로 죽은 것인가"를 사후 조사에서 답할 수 없다. 재사용 탐지를 만드는 이유의 절반이 그 답을 갖는 것이다.
+
+살아있는 토큰의 정의는 이후 모든 쿼리의 기준이 된다.
+
+```sql
+used_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()
+```
+
+#### 결정 — 시각 컬럼은 `TIMESTAMP` (타임존 없음), 대신 만료 판단은 SQL 에서만
+
+처음 `TIMESTAMPTZ`로 작성했다. 의미상으로는 그쪽이 정확하다 — `expires_at`은 "이 절대 시각 이후로 무효"이고, `TIMESTAMP`는 타임존이 없어 서버 시간대가 바뀌면 같은 값이 다른 순간을 가리킨다.
+
+그럼에도 `TIMESTAMP`로 통일했다. 기존 세 테이블(`projects` / `tasks` / `users`)의 `created_at`이 모두 `timestamp without time zone`이고, 도메인 필드가 전부 `LocalDateTime`이다. **`timestamptz` 컬럼을 `LocalDateTime`으로 읽으면 드라이버가 JVM 기본 시간대로 변환하므로, 타입만 바꾸고 도메인을 그대로 두면 `TIMESTAMPTZ`의 이점이 그 지점에서 잘린다.** 이점을 살리려면 도메인을 `OffsetDateTime`으로 옮겨야 하는데, 이 테이블 하나 때문에 할 일은 아니다.
+
+**대가는 규칙으로 막는다 — 만료 비교를 Java 가 아니라 SQL 의 `NOW()` 로만 한다.** 양쪽이 모두 DB 기준이 되어 타임존 변환이 개입할 자리가 없어진다. `LocalDateTime.now()`와 비교하는 순간 이 결정은 깨진다. 마이그레이션 파일 주석에도 남겼다.
+
+> 기존 테이블까지 전부 `TIMESTAMPTZ`로 옮기는 선택지도 있었으나 Phase 범위 밖이다.
+
+`CHAR(64)`는 SHA-256을 **hex** 로 저장하는 전제다. 2단계 구현에서 Base64(44자)로 인코딩하면 맞지 않는다.
+
+#### 검증 기록 — V4 (2026-09-01)
+
+```text
+Flyway   Migrating schema "public" to version "4 - add refresh tokens"
+         Successfully applied 1 migration, now at version v4
+         flyway_schema_history 4건 전부 success = t
+기동     Started BackendApplication 확인 (BUILD SUCCESSFUL 만 보고 넘기지 않는다)
+구조     \d refresh_tokens — 컬럼 8개, 시각 4개 모두 timestamp without time zone
+         UNIQUE(token_hash) / family_id / user_id 인덱스, FK ON DELETE CASCADE
+CASCADE  트랜잭션 안에서 사용자 + 토큰 INSERT → 사용자 DELETE → 토큰 0건 → ROLLBACK
+```
+
+**CASCADE 를 실제로 확인했다.** 삭제된 계정의 refresh 가 DB 에 남지 않는다 — JWT 검증 필터 4단계에서 access 쪽을 확인한 것의 짝이다.
+
+조회 계획이 Seq Scan 으로 잡히는 것은 테이블이 비어 있기 때문이며, 행이 쌓이면 `token_hash` UNIQUE 인덱스를 탄다.
+
+#### 아직 안 된 것
+
+`auth.refresh-token-expiration: 14d`를 `application.yaml`에 넣었으나 **읽는 클래스가 아직 없다.** 2단계에서 `JwtProperties`와 같은 `@ConfigurationProperties`로 바인딩한다 (`Duration`이 `14d`를 그대로 파싱한다). `jwt:` 아래에 두지 않은 이유는 refresh 가 JWT 가 아니기 때문이다.
+
+> 2026-09-02에 `AuthProperties`로 바인딩하며 닫혔다. 아래 "완료 — Refresh Token 2단계" 참조.
+
+### 완료 — Refresh Token 2단계 (발급 + 쿠키, 2026-09-02)
+
+**로그인이 refresh 를 발급해 DB 에 저장하고 HttpOnly 쿠키로 내린다. 갱신(`/api/auth/refresh`)은 3단계이므로 만들지 않았다.**
+
+이 단계의 목적은 기능이 아니라 **쿠키가 실제로 나가는 것을 확정하는 것**이다. 이게 확인되기 전에 3단계를 만들면 401 이 났을 때 원인이 갱신 로직인지 쿠키 속성인지 갈라진다. 로그인을 1·2단계로 쪼갠 것과 같은 판단이다.
+
+```text
+config/AuthProperties          @ConfigurationProperties(prefix = "auth")
+                               refreshTokenExpiration(Duration) + 중첩 Cookie(secure)
+domain/RefreshToken            V4 테이블 8개 컬럼에 대응하는 plain class
+mapper/RefreshTokenMapper      insert 하나만. @Param 2개(token, ttlSeconds)
+  + RefreshTokenMapper.xml     expires_at = NOW() + #{ttlSeconds} * INTERVAL '1 second'
+security/RefreshTokenProvider  createToken() / hash()
+service/RefreshTokenService    issue(userId) → 원문 반환
+dto/LoginResult                accessToken + refresh 원문 (서비스 반환용, 응답 아님)
+service/UserService.login()    반환 LoginResponse → LoginResult, 발급 2줄 추가
+controller/AuthController      HttpServletResponse 파라미터 + ResponseCookie
+config/SecurityConfig          allowCredentials false → true, CSRF 주석 재판단
+```
+
+#### 결정 — 원문과 해시가 갈라지는 지점을 타입이 아니라 이름으로 지킨다
+
+원문도 해시도 `String` 이라 **컴파일러가 둘을 구분하지 못한다.** 실제로 구현 중 `setTokenHash(rawToken)` 으로 원문을 그대로 저장한 상태가 한 번 만들어졌고, 컴파일도 통과하고 로그인도 200 이었다. DB 가 털려도 안전하게 하려고 만든 구조가 정확히 그 반대가 되어 있었다.
+
+값 객체(`RawToken` / `TokenHash`)로 타입을 나누는 길도 있으나 이 프로젝트 규모에서는 과하다고 보고, 대신 **이름으로 드러나게** 했다.
+
+```text
+지역 변수      rawToken          "원문"이라고 읽힌다
+도메인 필드    tokenHash         "해시"라고 읽힌다
+setTokenHash(rawToken)           읽으면 문장 자체가 이상하다
+```
+
+리뷰에서 이 한 줄이 걸린 것이 이름 덕분이었다. **타입으로 못 막는 자리는 이름이 유일한 방어선이다.**
+
+#### 결정 — `LoginResult` 를 새로 만든다 (이름에 `Response` 를 쓰지 않는다)
+
+refresh 원문을 `LoginResponse` 에 넣으면 응답 body 로 나가고, 그러면 JS 가 읽을 수 있어 `HttpOnly` 로 만든 의미가 사라진다.
+
+지금까지 이 프로젝트의 DTO 는 `Request → Service → Response` 였다. 서비스가 반환한 것을 컨트롤러가 그대로 내보냈다 — **두 경계가 같았기 때문에** 타입 하나로 충분했다. 이번에 처음 갈라진다.
+
+```text
+서비스 → 컨트롤러     accessToken + refresh 원문        LoginResult
+컨트롤러 → 클라이언트  accessToken (body)
+                      refresh 원문 (Set-Cookie 헤더)    LoginResponse + 쿠키
+```
+
+이름을 `LoginTokenResponse` 같은 것으로 두면 언젠가 누군가 컨트롤러에서 그대로 `ApiResponse.success(...)` 에 넣는다. 이름이 그래도 된다고 말하기 때문이다. `InvalidCredentialsException` 을 하나로 유지한 것과 같은 판단 — 규칙이 아니라 구조로 막는다.
+
+부수 효과로 **`UserService` 가 `LoginResponse` 를 더 이상 참조하지 않는다.** 응답 조립이 컨트롤러로 옮겨갔다.
+
+#### 결정 — 쿠키 조립은 컨트롤러에 인라인, 추출은 5단계에서
+
+`ResponseEntity` 로 헤더를 붙이는 길도 있으나, 이 프로젝트의 컨트롤러는 전부 `ApiResponse<T>` 를 직접 반환한다. 하나만 `ResponseEntity` 로 감싸면 봉투를 만드는 방식이 두 벌이 된다 (CORS 를 `CorsConfigurationSource` 하나로 합친 것과 같은 기준). `HttpServletResponse` 를 파라미터로 받는 쪽을 택했고, springdoc 이 서블릿 타입 파라미터를 무시하므로 Swagger 문서도 더러워지지 않는다.
+
+`AuthProperties` 를 컨트롤러가 주입받게 되는 것이 걸리지만 사용처가 한 곳뿐이라 별도 팩토리는 과하다. **5단계 로그아웃이 같은 속성으로 삭제 쿠키(`Max-Age=0`)를 만들어야 할 때가 추출할 자리다** — `Path` 하나만 달라도 삭제가 먹지 않으므로 그때는 한 곳에 모여 있어야 한다. `ProjectService` 를 interface 로 나누지 않은 것과 같은 기준.
+
+#### 재판단 — CSRF (설계에서 예고한 자리)
+
+`SecurityConfig` 의 CSRF 주석에 *"Refresh Token 을 HttpOnly 쿠키로 넣는 순간 이 전제가 깨진다 — 그때 재판단할 것"* 이라고 남겨두었고, 이번이 그 시점이다. **기존 근거("쿠키를 쓰지 않으므로 CSRF 표적이 아니다")는 실제로 깨졌다.**
+
+그럼에도 `disable` 을 유지한다. 근거를 주석에 갱신했다.
+
+```text
+1  쿠키가 실리는 경로가 Path=/api/auth/refresh 하나뿐이다
+   다른 모든 API 는 여전히 Authorization 헤더로만 인증한다
+2  SameSite=Lax 가 크로스사이트 POST 에 쿠키를 싣지 않는다
+3  강제로 refresh 가 불려도 새 Access Token 은 응답 body 로 나가고
+   CORS 가 다른 Origin 의 응답 읽기를 막는다 — 피해 상한이 강제 회전이다
+```
+
+**다시 볼 시점은 5단계(로그아웃)다.** CSRF 로 호출되면 강제 로그아웃이라는 실제 피해가 생긴다. 주석에도 그 시점을 명시했다.
+
+주석을 갱신하지 않으면 다음에 읽는 사람이 또 "아직 그때가 아니네"로 읽는다. **재판단의 결론보다 재판단했다는 사실을 남기는 것이 요지다.**
+
+#### 검증 기록 — 2단계 (실제 요청, 2026-09-02)
+
+8093 포트에 별도 인스턴스를 띄워 확인했다. 개발 중인 8092 는 건드리지 않았다.
+
+```text
+[정상]
+POST /api/auth/login              200                                            OK
+  body                            accessToken 만. refresh 문자열 없음             OK
+  Set-Cookie                      refreshToken=... (43자)
+                                  Path=/api/auth/refresh
+                                  Max-Age=1209600  Expires=2026-09-16
+                                  HttpOnly / SameSite=Lax / Secure 없음           OK
+
+[DB]
+token_hash                        64자, ^[0-9a-f]{64}$ 통과                       OK
+expires_at - created_at           정확히 14 days  ← NOW() + INTERVAL 동작         OK
+used_at / revoked_at              둘 다 NULL                                      OK
+두 번 로그인                       family_id / token_hash 모두 다름                OK
+원문으로 조회                      0건 (평문이 저장되지 않았다)                     OK
+
+[원문 ↔ 해시 대조]  ← 3단계 조회의 전제
+쿠키 원문을 밖에서 sha256sum       82c16a99...f24a
+DB 의 token_hash                  82c16a99...f24a   완전 일치                     OK
+
+[실패]
+틀린 비밀번호                      401 INVALID_CREDENTIALS, Set-Cookie 없음        OK
+없는 아이디                        401                                            OK
+실패 2회 전후 행 수                4 → 4  (발급이 검증 뒤에 있다는 증거)            OK
+
+[로그]
+발급된 원문 2개를 직접 검색        0건                                            OK
+평문 비밀번호 / JWT(eyJ)           0건                                            OK
+Started BackendApplication         1건 (부재 확인의 대조군)                        OK
+
+[회귀]
+GET /api/projects 토큰 있음/없음   200 / 401                                      OK
+OPTIONS 프리플라이트               Access-Control-Allow-Credentials: true          OK
+```
+
+**원문과 해시를 밖에서 직접 대조한 것이 이번 검증의 핵심이다.** 쿠키로 받은 43자를 `sha256sum` 에 넣은 값이 DB 의 `token_hash` 와 완전히 일치했다. 3단계의 `WHERE token_hash = ?` 가 성립한다는 것을 코드가 아니라 값으로 확인했다.
+
+#### 검증하지 못한 것 — 브라우저 왕복
+
+**`Set-Cookie` 헤더 발급까지만 검증했다. 브라우저가 이 쿠키를 저장하고 되돌려 보내는지는 확인하지 못했다.**
+
+```text
+curl      Path 규칙을 스스로 적용하지 않는다 (헤더를 볼 뿐이다)
+Swagger   8092/8093 same-origin 이라 CORS 를 타지 않는다
+          allowCredentials(true) 가 실제로 필요한지 여기서는 드러나지 않는다
+```
+
+`Path=/api/auth/refresh` 가 의도대로 동작하는지는 **3단계에서 `@CookieValue` 가 값을 받는 순간** 드러나고, CORS 쪽은 프론트(5173)에서 `withCredentials` 로 요청할 때 드러난다(Part B). 지금은 "설정은 했고 검증은 미뤘다"로 남긴다.
+
+#### 확인된 것 둘 (예상과 달랐던 것 포함)
+
+**MyBatis 의 UUID 처리가 그냥 됐다.** `java.util.UUID` 를 `uuid` 컬럼에 넣을 때 캐스팅이 필요할 것으로 예상했으나 필요 없었다. SQL 로그에 `476b803b-...(UUID)` 로 찍힌다 — MyBatis 가 `ObjectTypeHandler` 로 넘기고 PostgreSQL 드라이버가 `setObject(UUID)` 를 네이티브로 받는다. **예상되는 함정이라도 미리 캐스트를 넣지 않은 것이 맞았다** — 넣었다면 이유를 모르는 캐스트가 영구히 남았을 것이다.
+
+**`token_hash` 가 DEBUG 로그에 남는다.** `com.jiralite.backend: DEBUG` 에 새 매퍼가 걸려 SQL 파라미터로 4건 찍혔다. 원문이 아니라 해시라 그것만으로 인증할 수는 없다(서버는 들어온 원문을 해싱해 대조한다). 다만 `UserMapper: INFO` 정책과 나란히 놓고 판단할 자리다. **3단계 조회를 디버깅할 때까지는 DEBUG 로 두고, 3단계가 끝나면 INFO 로 내린다.**
+
+#### 다음 (3단계)
+
+```text
+POST /api/auth/refresh
+  @CookieValue 로 원문 수신 → hash() → WHERE token_hash = ?
+  살아있는지 판정: used_at IS NULL AND revoked_at IS NULL AND expires_at > NOW()
+  새 Access + 새 refresh 발급, 기존 행 used_at 기록 (회전)
+  family_id 를 물려받는다 ← issue() 시그니처가 갈라지는 지점
+  UPDATE + INSERT 가 함께 도므로 @Transactional 이 여기서 붙는다
+```
+
+**"만료 → 401 → 갱신 → 재시도"가 성립하는 것이 3단계다.** Refresh Token 을 Authorization 뒤로 민 이유가 여기서 회수된다.
+
+### 완료 — Refresh Token 3-1 (체인 통과 + 쿠키 수신, 2026-09-08)
+
+3단계를 다시 셋으로 쪼갰다. 지금까지와 같은 이유다 — 401 이 났을 때 원인이 **체인에 막힌 것 / 쿠키가 안 실린 것 / 조회가 틀린 것** 으로 갈라지지 않게 한다. 앞의 두 개는 증상이 거의 같아서 특히 구분해둘 값이 있었다.
+
+```text
+3-1  체인 통과 + 쿠키 수신 확인                    ✅ 완료
+3-2  조회 + 살아있음 판정 (200 / 401 만 가른다)      ✅ 완료
+3-3  회전 (used_at + 새 행 + 새 쿠키)              ← 다음
+```
+
+**이 단계에서 조회 · 판정 · 발급은 하지 않는다.** 쿠키 원문이 서버 손에 들어온 사실만 로그로 남기고 200 을 반환한다.
+
+```text
+SecurityConfig    POST /api/auth/refresh permitAll 한 줄
+AuthController    @CookieValue 로 원문 수신 → 로그 → ApiResponse<Void>
+```
+
+반환을 `ApiResponse<Void>`(`data: null`) 로 둔 것은 로그인 1단계와 같은 패턴이다. 3-3 에서 손댈 곳은 반환 타입뿐이고 버릴 코드가 없다.
+
+#### 결정 — permitAll 인 이유
+
+`authenticated()` 로 두면 **만료된 Access Token 으로는 refresh 를 부를 수 없다.** 갱신이 필요한 바로 그 상황에서 갱신이 막히는, 자기 자신을 잠그는 구조가 된다.
+
+그리고 이 엔드포인트의 인증 수단은 `Authorization` 헤더가 아니라 **쿠키의 refresh 토큰**이고, 필터 체인은 그 쿠키를 볼 줄 모른다. 여기서 `permitAll` 은 "아무나 써도 된다"가 아니라 **"이 엔드포인트의 인증은 필터 체인이 아니라 핸들러가 직접 한다"** 는 선언이다. `login` 이 `permitAll` 인 것과 같은 성질이다.
+
+매처는 `signup` / `login` 과 같이 `POST` 한정으로 뒀다. 그 결과 `GET /api/auth/refresh` 는 매처에 걸리지 않고 `anyRequest().authenticated()` 로 떨어져 **405 가 아니라 401** 이 난다. 메서드를 잘못 부른 것이 인증 오류로 보이는 자리라 기록해둔다.
+
+#### 확인 — JWT 검증 필터는 permitAll 경로에서도 돈다
+
+3단계에서 **"예외를 삼킨다"** 고 결정한 것이 여기서 값을 했다. 같은 만료 토큰이 한쪽에서는 401 을 만들고 다른 쪽은 통과한다.
+
+```text
+[만료 토큰으로 GET /api/projects]
+JWT invalid: ExpiredJwtException
+→ 401 UNAUTHORIZED                              출발점
+
+[같은 만료 토큰 헤더 + 쿠키로 POST /api/auth/refresh]
+JWT filter: POST /api/auth/refresh (token: true)
+JWT invalid: ExpiredJwtException                 필터는 실패했지만
+Secured POST /api/auth/refresh                   예외를 삼켰으니 통과
+refresh cookie received: length=43
+→ 200
+```
+
+**필터가 예외를 던지는 구조였다면 갱신 요청 자체가 401 이 되어 이 기능이 성립할 수 없었다.** 3단계에서 `filterChain.doFilter` 를 `try` 밖에 둔 것, 만료를 따로 잡지 않은 것이 모두 이 지점을 위한 결정이었다.
+
+#### 해결 — 쿠키가 없으면 400 이 아니라 500 이 났다
+
+검증 1 번(쿠키 없이 호출)이 **예상과 달랐다.** `permitAll` 은 정상 동작했고 컨트롤러까지 도달했으나 응답이 500 이었다.
+
+```text
+ERROR GlobalExceptionHandler - Unhandled exception
+org.springframework.web.bind.MissingRequestCookieException:
+    Required cookie 'refreshToken' for method parameter type String is not present
+<-- POST /api/auth/refresh 500 (15ms)
+```
+
+`@CookieValue` 는 기본이 필수이고, 쿠키가 없을 때 Spring 이 던지는 `MissingRequestCookieException` 을 받는 핸들러가 없어 **`@ExceptionHandler(Exception.class)` 가 잡아 500** 이 됐다.
+
+왜 문제인가:
+
+- **클라이언트 잘못인데 서버 오류라고 답한다.** 500 은 "우리가 고장났다"는 뜻이고, Observability 단계에서 에러율을 집계하면 정상적인 클라이언트 실수가 서버 장애로 카운트된다. `AccessLogFilter` 가 상태 코드를 틀리게 남기는 문제와 같은 종류의 오염이다
+- **정상 경로마다 스택트레이스 130 줄이 ERROR 로 쌓인다.** 만료된 세션으로 갱신을 시도하는 것은 흔한 정상 경로다
+
+**대응: `@CookieValue(required = false)` + 도메인 예외 → 401 / `INVALID_REFRESH_TOKEN`.**
+
+`MissingRequestCookieException` 을 핸들러에서 직접 잡지 않은 이유가 두 가지다.
+
+- **"쿠키가 없다"는 판단은 인증 판단이다.** 그 예외는 Spring 이 파라미터 바인딩에 실패했다는 전송 계층의 사실이고, 그것을 401 로 매핑하면 인증 정책이 프레임워크의 바인딩 규칙에 얹힌다. `CLAUDE.md` 의 `Domain Exception → GlobalExceptionHandler` 패턴이 피하려는 것이고, 컨트롤러에서 `ResponseStatusException` 을 던지지 않기로 한 것과 같은 기준이다
+- **3-2 에서 핸들러가 두 개가 된다.** 3-2 에는 해시 불일치 / 만료 / 이미 사용됨 세 실패가 더 생기고 그것들은 반드시 도메인 예외다. 같은 코드를 두 핸들러가 각각 조립하면 문구를 한쪽만 고치는 사고가 난다
+
+#### 결정 — `InvalidCredentialsException` 을 재사용하지 않는다
+
+둘 다 401 이지만 **다른 사건**이다. 판단 기준은 상태 코드가 같은지가 아니라 **클라이언트가 다르게 행동하는지**다.
+
+```text
+INVALID_CREDENTIALS      로그인 폼에 "아이디/비밀번호를 확인하세요" 표시. 사용자가 다시 입력한다
+INVALID_REFRESH_TOKEN    조용히 토큰 버리고 로그인 화면으로. 사용자가 입력할 게 없다
+```
+
+합치면 **갱신 실패 시 로그인 화면에 "비밀번호가 틀렸습니다"가 뜬다.** 사용자는 아무것도 입력한 적이 없다. `error.code` 를 둔 이유가 상태 코드만으로 부족해서인데, 다른 사건에 같은 값을 쓰면 코드가 일을 안 한다.
+
+기존 생성자가 `loginId` 를 받아 `log.warn("Login failed: {}", ...)` 로 찍는 것도 걸린다. 쿠키가 없으면 **누가 요청했는지조차 모르므로** `null` 을 넘겨야 하고, 로그인 실패를 세던 지표에 갱신 실패가 섞인다.
+
+반대로 **refresh 흐름 안의 실패 네 가지는 의도적으로 합친다.**
+
+```text
+쿠키 없음 / 해시 불일치 / 만료됨 / 이미 사용됨
+    → 전부 InvalidRefreshTokenException → INVALID_REFRESH_TOKEN
+```
+
+넷을 구분해 응답하면 공격자에게 "이 토큰은 존재하지만 만료됐다"를 알려준다. 로그인에서 "아이디 없음"과 "비밀번호 틀림"을 합친 것과 같은 판단이다 — **서버 로그에서는 구분하고 응답에서는 합친다.** 그래서 예외 생성자가 `String reason` 을 받는다.
+
+#### 검증 기록 — 3-1 (실제 요청, 2026-09-08)
+
+```text
+[1]  쿠키 없이 POST /refresh                     401  INVALID_REFRESH_TOKEN
+[1b] 쿠키 없이 + 만료 Access 헤더                 401  INVALID_REFRESH_TOKEN
+[2]  쿠키만으로 POST /refresh                    200  length=43
+[3]  같은 쿠키 자로 POST /login                   요청에 Cookie 헤더 없음
+[4]  만료 Access 헤더 + 쿠키                      200
+[5]  유효 Access 헤더 + 쿠키                      200
+```
+
+수정 전 [1] 은 500 이었다. 수정 후 로그:
+
+```text
+WARN  GlobalExceptionHandler - Refresh failed: cookie missing
+INFO  AccessLogFilter        - <-- POST /api/auth/refresh 401 (7ms)
+```
+
+ERROR + 130 줄이 **WARN 한 줄**로 바뀌었다. `AccessLogFilter` 의 상태 코드도 401 로 맞다 — 예외가 Advice 에서 잡혀 응답이 정상 완료되므로, 필터에서 예외가 새면 틀린 값이 남는 문제에 해당하지 않는다. `cookie missing` 은 로그에만 남고 응답에는 없다.
+
+**hashPrefix 3 중 일치.** 3-2 의 `WHERE token_hash = ?` 가 성립함을 코드가 아니라 값으로 확인했다.
+
+```text
+서버 로그         hashPrefix=b5476b534bd31e50
+밖에서 sha256sum  b5476b534bd31e503b4b2aa9bb04a2ff9e2066b4f57e1c601792c79a22184f75
+DB (id=7)         b5476b534bd31e503b4b2aa9bb04a2ff9e2066b4f57e1c601792c79a22184f75
+```
+
+**[3] 으로 2단계에서 미뤄둔 항목이 닫혔다.** `curl` 이 쿠키 자를 쓸 때 `Path` 를 지키므로, `-b` 로 `/api/auth/login` 을 불러도 `Cookie` 헤더가 실리지 않는 것을 확인했다. `Path=/api/auth/refresh` 가 의도대로 동작한다.
+
+**[1b] 는 추가로 본 조합이다.** 만료 토큰이 헤더에 있어도 실패 사유는 쿠키다. 로그에 `JWT invalid: ExpiredJwtException` → `Refresh failed: cookie missing` 순서로 찍혀, refresh 가 헤더를 인증 수단으로 보지 않는다는 것이 두 줄로 드러난다.
+
+#### 3-2 에서 옮길 임시 배선 둘
+
+- **컨트롤러의 `RefreshTokenProvider` 주입.** 3-1 검증용이다. 컨트롤러가 "refresh 는 SHA-256 으로 해싱해 저장한다"는 보안 세부를 아는 것은 계층상 맞지 않고, 3-2 에서 조회가 서비스로 들어가면 쓸 일이 없어진다
+- **컨트롤러의 null 검사.** 3-2 에서 `rotate(rawToken)` 이 생기면 null 도 "살아있지 않은 토큰"의 한 경우로 서비스가 함께 판정해야 한다. 실패 네 가지가 한 곳에 모여야 응답이 갈라지지 않는다
+
+쿠키 조립 인라인을 "5단계에 추출"로 못박아둔 것과 같은 관리다. 시점을 적어두지 않으면 지워지지 않는다.
+
+### 확정 — 만료 판정의 위치 (3-2 구현 전, 2026-09-08)
+
+**판정은 Java, 시계 비교만 SQL.** V4 마이그레이션 주석의 "만료 판단은 Java 가 아니라 SQL 의 NOW() 로만 한다"를 지키면서, 4단계가 필요로 하는 구분을 남기는 형태다.
+
+```text
+SQL 이 하는 것    WHERE token_hash = ? 로 행을 찾고
+                 (expires_at <= NOW()) AS expired 로 시계 비교 하나만 계산한다
+
+Java 가 하는 것   행 없음 / revoked / used / expired 네 갈래 판정과 사유 기록
+```
+
+`WHERE` 에 살아있음 조건을 전부 넣지 않는 이유는 1단계 스키마 결정과 같다 — **"쓴 적 있는 토큰"과 "존재한 적 없는 토큰"이 둘 다 행 없음이 되면 4단계 재사용 탐지를 만들 수 없다.**
+
+#### 왜 시계 비교만 SQL 인가 (실측)
+
+```text
+DB 세션(psql)의 now()     2026-09-08 07:50:38 +00   UTC
+DB 에 저장된 expires_at    2026-09-22 16:14:46       KST
+OS 벽시계                 2026-09-08 16:50:39       KST
+```
+
+`TIMESTAMP`(타임존 없음)에 저장된 값은 **그 자체로 절대 시각이 아니다.** "어느 타임존에서 쓴 값인가"를 알아야 의미가 생기고, 그 정보는 컬럼에 없다. 위 값은 JDBC 세션의 타임존(JVM 기본값 = KST)으로 쓰였고, `psql`(UTC)에서 같은 `NOW()` 가 9시간 다르게 보이는 것이 그 증거다.
+
+Java 의 `LocalDateTime.now()` 로 비교하면 **저장은 DB 시계, 비교는 JVM 시계**가 된다. 지금 맞는 것은 두 타임존이 우연히 같기 때문이고 보장이 아니다. **JVM 타임존이 바뀌면 9시간 어긋나며, 리눅스 컨테이너의 기본이 UTC 라 그 상황은 예외적이지 않다.** 증상이 예외가 아니라 "토큰이 9시간 더 살아있음"이라 조용히 틀린다.
+
+`NOW()` 로 비교하면 저장과 비교가 같은 커넥션의 같은 타임존을 쓰므로 이 문제가 구조적으로 생기지 않는다.
+
+#### 이 선택으로 잃는 것
+
+일반적으로는 Java 판정이 낫다 — 규칙이 서비스 한 곳에 모이고, `Clock` 을 주입하면 DB 없이 만료를 테스트할 수 있다. 여기서 그 이점을 일부 포기한다.
+
+다만 손실은 크지 않다. **네 갈래 중 셋은 그대로 Java 에 있고, 네 번째도 판정 자체는 Java 가 한다** — DB 에는 "지금이 만료 시각을 넘었나"만 묻는다. 단위 테스트도 `expired` 플래그를 세팅해 네 갈래 분기를 그대로 검증할 수 있고, 테스트하지 못하게 되는 것은 시계 비교 하나인데 그것은 원래 DB 의 일이다.
+
+**근본 해법은 `TIMESTAMPTZ` 이며 이번 범위가 아니다.** 아래 "확인이 필요한 것" 참조.
+
+### 완료 — Refresh Token 3-2 (조회 + 살아있음 판정, 2026-09-09)
+
+**쿠키의 원문을 해싱해 행을 찾고, 살아있는지 판정해 200 / 401 만 가른다.** 발급과 회전은 3-3 이므로 하지 않았다.
+
+```text
+RefreshToken            expired 필드 (DB 계산값 수신용, 원시형 boolean → isExpired())
+RefreshTokenMapper      findByTokenHash(@Param("tokenHash") String)
+RefreshTokenMapper.xml  WHERE token_hash = ? + (expires_at <= NOW()) AS expired
+RefreshTokenService     findLiving(String rawToken) → RefreshToken
+AuthController          findLiving 호출 한 줄. 3-1 임시 배선 제거
+```
+
+`findLiving` 의 반환형을 `RefreshToken` 으로 둔 것은 3-3 이 `id`(→`used_at` 기록) / `familyId`(→물려받기) / `userId`(→새 Access 의 `sub`) 를 전부 여기서 받기 때문이다. 3-3 의 `rotate()` 는 이 메서드를 **감싸기만** 하면 되고 버릴 코드가 없다. 로그인을 1·2단계로 쪼갠 것과 같은 배치다.
+
+#### 구현을 둘로 쪼갰다 (A → B)
+
+```text
+A  배선 + 서비스 정리   → 조회 SQL 이 실제로 도는 것을 확인
+B  판정 네 갈래         → 검증 7 개
+```
+
+`findLiving` 은 A 이전까지 **아무도 호출하지 않는 죽은 코드**였다. MyBatis 의 statement 바인딩은 컴파일로 잡히지 않고 첫 호출에서 터지므로, 판정을 얹기 전에 조회가 도는 것부터 확정했다. 실제로 A 에서 `Invalid bound statement` 가 나지 않는 것을 확인한 뒤 B 를 얹었다.
+
+#### 판정 순서
+
+```text
+rawToken == null              throw ("cookie missing")
+row == null                   throw ("not found")
+row.getRevokedAt() != null    throw ("revoked")
+row.getUsedAt()   != null     throw ("already used")
+row.isExpired()               throw ("expired")
+return row
+```
+
+**`used` 를 `expired` 보다 먼저 본다.** 이미 쓴 토큰이 만료까지 됐으면 둘 다 참인데, `expired` 로 기록되면 4단계가 읽을 탈취 신호가 덮여 사라진다. 이 순서는 **4단계의 입력을 만드는 결정**이다.
+
+전부 `InvalidRefreshTokenException` 이고 사유 문자열만 다르다. **서비스에서 실패마다 로그를 찍지 않는다** — 핸들러가 이미 `Refresh failed: {reason}` 으로 찍으므로, 서비스에서 또 찍으면 같은 사건이 두 줄 남고 실패 건수가 두 배가 된다. **예외를 던지는 것이 곧 기록이다.**
+
+#### 하지 않은 것 — 재사용 대응
+
+`already used` 를 만들면 그 자리에서 family 일괄 무효화를 하고 싶어진다. **4단계다.** 지금 하면
+
+- `UPDATE` 가 생겨 `@Transactional` 이 필요해지고 3-2 가 읽기 전용 판정이 아니게 된다
+- 4단계 검증에서 무효화가 3-2 에서 온 것인지 4단계에서 온 것인지 원인이 갈라진다
+- **회전(3-3)이 없어 `used_at` 이 찍히는 정상 경로가 존재하지 않는다.** `psql` 로 손으로 만든 상태에서만 도는 코드가 되고 진짜 재사용 시나리오로는 검증할 수 없다
+
+#### 검증 기록 — 3-2 (실제 요청, 2026-09-09)
+
+```text
+[1] 정상 쿠키                     200   Total: 1
+[2] 쿠키 없이                     401   cookie missing
+[3] 아무 문자열                    401   not found  (Total: 0)
+[4] psql 로 used_at 설정           401   already used
+[5] psql 로 revoked_at 설정        401   revoked
+[6] psql 로 expires_at 과거        401   expired
+[7] 다른 사용자의 유효한 토큰        200
+```
+
+**응답이 완전히 동일하다.** 2~6 이 모두 아래 한 가지이며, 다른 것은 서버 로그의 사유뿐이다. 3-1 에서 정한 "응답은 합치고 로그에서만 구분한다"가 값으로 확인됐다.
+
+```json
+{"success":false,"data":null,"error":{"code":"INVALID_REFRESH_TOKEN","message":"다시 로그인해 주세요."}}
+```
+
+**계획에 없던 조합 하나를 추가로 확인했다 — 판정 순서.** `used_at` 과 과거 `expires_at` 을 동시에 만들어 호출했다.
+
+```text
+Refresh failed: already used     ← expired 가 아니다
+```
+
+순서 결정이 코드에 들어간 이상 그것 자체가 검증 대상이었다. 틀렸다면 4단계가 읽을 신호가 사라지는데 증상이 없어 발견되지 않는다.
+
+**A 에서 미뤄둔 `expired` 매핑이 [6] 으로 닫혔다.** `(expires_at <= NOW()) AS expired` 가 `boolean expired` 에 매핑되지 않았다면 항상 `false` 라 만료 토큰이 200 을 받았을 것이다. `map-underscore-to-camel-case` 가 **계산 컬럼 별칭에도 적용된다**는 확인이며, "시계 비교만 SQL" 결정(위 "확정 — 만료 판정의 위치")이 실제로 성립한다.
+
+**해시 3 중 일치 (A 단계).** 로그인 INSERT 파라미터 / 밖에서 `sha256sum` / refresh SELECT 파라미터가 같은 값이었다. `CHAR(64)` 의 트레일링 공백이 `=` 비교를 깨지 않는 것도 `Total: 1` 로 확인됐다.
+
+**[7] 이 200 인 것은 정상이다.** refresh 는 `Authorization` 헤더를 보지 않으므로 "요청자"라는 개념이 없고 **토큰이 곧 신원**이다. 3-3 에서 새 Access 의 `sub` 는 `row.getUserId()` 에서 나오므로 토큰 주인의 것이 발급된다.
+
+#### 구현 중 걸렸던 것 (같은 실수 반복 방지)
+
+- **Mapper XML 의 `id` 는 메서드 이름과 같아야 한다.** `id="select"` 로 두어 `Invalid bound statement (not found)` 가 났다. `insert` 는 메서드명이 `insert` 라 우연히 맞아 있었다
+- **조회에 원문을 넘기면 영원히 `null`.** DB 에 있는 것은 해시다. 파라미터 이름이 `tokenHash` 인 것이 이미 무엇을 넣어야 하는지 말하고 있었다
+- **조회 결과 객체의 `toString()` 은 원문이 아니다.** 재정의하지 않았으므로 `RefreshToken@1a2b3c4d` 가 나온다
+- **"해싱을 한 번만"을 지역변수로 고칠 때 기존 `hash()` 호출을 지우지 않아 해시를 두 번 걸었다.** `hash(hash(원문))` 으로 조회해 정상 쿠키도 0 건이 됐다. 횟수가 문제가 아니라 **로그와 조회가 같은 값을 쓰는 것이 코드에서 보여야 한다**는 것이 요점이었다
+- **로그의 `length` 에 `tokenHash.length()` 를 넣어 항상 64 가 찍혔다.** SHA-256 hex 길이는 상수이므로 정보가 0 이다. 보려던 것은 쿠키 원문 길이(43)이고, 그것이 "쿠키가 온전히 왔다"의 관측 수단이다
+
+#### 다음 (3-3)
+
+```text
+findLiving 으로 살아있는 행을 얻는다 (그대로 재사용)
+  ↓
+기존 행에 used_at 기록 (회전)
+  ↓
+새 refresh 발급 — family_id 를 물려받는다 ← issue() 시그니처가 갈라지는 지점
+  ↓
+새 Access Token (sub = row.getUserId())
+  ↓
+새 refresh 쿠키 재설정 + 반환 타입을 ApiResponse<LoginResponse> 로
+```
+
+`UPDATE` + `INSERT` 가 함께 도므로 **`@Transactional` 이 여기서 붙는다.** 한쪽만 성공하면 사용자가 조용히 로그아웃되거나(UPDATE 만) 옛 토큰이 계속 산다(INSERT 만).
+
+`markUsed` 를 `WHERE id = ? AND used_at IS NULL` 로 두고 갱신된 행 수를 확인할지도 3-3 에서 정한다 — 동시 갱신 두 건 중 하나만 성공하게 만드는 한 줄이다(프론트의 동시 갱신 문제 자체는 Part B 범위). → **채택했다. 아래 "진행 중 — Refresh Token 3-3-A" 참조.**
+
+### 완료 — Refresh Token 3-3-A (옛 행 무효화, 2026-09-16 ~ 09-18)
+
+3-3 을 다시 셋으로 쪼갰다. 3-1·3-2 와 같은 기준이다 — 갱신이 실패했을 때 원인이 **UPDATE 가 안 돌았다 / 새 쿠키가 안 나갔다 / Access 가 틀렸다** 로 갈라지지 않게 한다.
+
+```text
+3-3-A  markUsed — 옛 행 무효화 (UPDATE 하나)                     ✅ 완료 (2026-09-18, [1]~[4] + race 검증)
+3-3-B  새 refresh 발급 + family 물려받기 + @Transactional + 쿠키 재설정    ✅ 완료 (2026-09-18)
+3-3-C  새 Access Token + 반환 타입 + 전체 시나리오 회귀
+```
+
+**A 가 끝나면 갱신할 때마다 사용자가 로그아웃된다.** 옛 토큰은 죽었고 새 토큰은 아직 없기 때문이며, 의도한 중간 상태다. 이 순서인 이유가 둘이다.
+
+- **`used_at` 이 찍히는 정상 경로가 처음 생긴다.** 3-2 에서 만든 `already used` 갈래는 `psql` 로 손으로 만들어야만 도달할 수 있었다. A 가 끝나면 실제 요청으로 도달한다
+- **A 에서 보는 그 "조용한 로그아웃"이 B 에서 `@Transactional` 을 붙이는 이유 그 자체다.** UPDATE 만 성공한 상태를 문서로 읽는 것과 직접 보는 것은 다르다
+
+#### 결정 — `WHERE id = ? AND used_at IS NULL` (3-2 에서 미뤄둔 항목)
+
+`findLiving` 이 방금 `used_at IS NULL` 을 확인했는데 또 거는 이유는 **확인과 갱신 사이에 틈이 있기 때문**이다.
+
+```text
+요청 1  findLiving 통과 (used_at 은 NULL)
+요청 2  findLiving 통과 (아직 NULL — 요청 1 이 UPDATE 하기 전)
+요청 1  UPDATE
+요청 2  UPDATE        ← 조건이 없으면 이것도 성공한다
+```
+
+조건이 없으면 **한 토큰으로 두 번 갱신된다.** 회전이 일회용을 보장한다는 전제가 깨지고, 4단계가 읽을 재사용 신호도 생기지 않는다.
+
+조건을 걸면 검사와 갱신이 **한 문장 안에서** 일어나 DB 가 하나만 통과시킨다. `findLiving` 의 검사는 사용자에게 사유를 알려주기 위한 것이고, **일회용의 진짜 보장은 이 `WHERE` 한 줄이다.** 애플리케이션 코드로는 막을 수 없는 종류다.
+
+그 결과 `markUsed` 는 **갱신된 행 수를 반환해야 의미가 생긴다.** `void` 로 두면 0 행이어도 조용히 지나가 조건을 건 것 자체가 무의미해진다.
+
+#### 결정 — 실패 사유를 `already used` 와 `already used (race)` 로 나눈다
+
+응답은 여전히 `401 / INVALID_REFRESH_TOKEN` 하나다. 3-1 에서 세운 **"응답은 합치고 로그에서만 구분한다"** 를 그대로 따른다. 나누는 것은 로그뿐이고, 기준은 **4단계가 둘을 다르게 해석해야 하는가**다.
+
+```text
+findLiving 에서 걸림    조회 시점에 이미 죽어 있었다 — 시간차가 있다.  탈취 의심 ↑
+markUsed 에서 0 행       조회 후 경합에서 졌다 — 밀리초 단위.          동시 갱신 가능성 ↑
+```
+
+4단계에서 재사용을 탈취 신호로 해석할 때 오탐을 줄일 단서가 된다. 지금은 읽는 곳이 없지만, 나중에 합치기는 쉽고 이미 지나간 사건을 되살릴 수는 없다.
+
+#### 결정 — `rotate(rawToken)` 으로 감싼다 (컨트롤러는 한 줄)
+
+```text
+A안   컨트롤러가 findLiving 으로 row 를 받고 → row.getId() 로 markUsed 호출
+B안   RefreshTokenService.rotate(rawToken) 안에서 둘을 부른다        ← 채택
+```
+
+A안이면 **컨트롤러가 "회전은 조회 후 `used_at` 을 찍는 것"이라는 절차를 알게 된다.** 3-1 의 `RefreshTokenProvider` 주입을 "보안 세부를 컨트롤러가 아는 것은 계층상 맞지 않다"며 3-2 에서 걷어낸 것과 같은 종류다.
+
+결정적인 것은 트랜잭션이다. B 에서 `@Transactional` 이 붙어야 할 자리가 `findLiving + markUsed + issue` 를 감싸는 메서드인데, **그게 컨트롤러라면 붙일 곳이 없다.**
+
+`markUsed` 는 `private` 로 내린다. `rotate()` 밖에서 `used_at` 만 찍는 것은 "토큰을 죽이되 새 것을 안 주는" 상태를 만드는 일이라 의미 있는 연산이 아니다. `findLiving` 은 `public` 으로 남긴다 — 4단계(재사용 탐지)와 5단계(로그아웃)가 조회를 필요로 한다.
+
+**자기 호출 함정은 이 구조에 해당하지 않는다.** 경계는 바깥에서 들어오는 진입점(`rotate()`)에 한 번만 걸리면 되고, 내부의 `markUsed` 는 이미 열린 트랜잭션을 물려받는다. `markUsed` 에 따로 `@Transactional` 을 붙이는 것이 오히려 경계를 흐린다.
+
+#### A 에서는 `@Transactional` 을 붙이지 않는다
+
+쓰기가 `UPDATE` 하나뿐이고 단일 문장은 DB 가 이미 원자적으로 처리한다. 붙일 자리는 `INSERT` 가 합류하는 B 다. **지금 붙이면 B 에서 "이게 실제로 도는지" 확인할 기준선이 사라진다.**
+
+#### 밟은 것 — `#{id}` 의 `#` 을 빠뜨렸다
+
+```text
+WHERE id = {id}        MyBatis 가 파라미터로 보지 않는다. 글자 그대로 SQL 에 실린다
+WHERE id = #{id}
+```
+
+**기동은 통과한다.** MyBatis 는 XML 안의 SQL 문자열을 파싱하지 않으므로 첫 호출에서만 터진다. Authorization 단계의 "Mapper XML 오타는 기동을 통과한다", 3-2 의 `id="select"` 와 같은 계열이고, 아직 호출자가 없어 조용했다.
+
+`parameterType="Long"` 도 함께 지웠다. `@Param("id")` 를 붙이면 MyBatis 가 Map 으로 감싸므로 선언과 실제가 어긋나고, 같은 XML 의 다른 두 statement 도 쓰지 않는다. **틀린 값을 말하는 선언이라 지우는 편이 정확하다.**
+
+#### 밟은 것 — 서비스 `markUsed` 가 `int` 를 반환했다
+
+0 행이면 예외를 던지므로 **`return` 에 도달하면 값은 언제나 1** 이다. 호출자가 분기할 여지가 없는데 반환형이 "확인할 것이 있다"고 말한다.
+
+```text
+Mapper.markUsed    int     DB 가 몇 행을 갱신했는지는 사실이다. 유지
+Service.markUsed   void    판정이 끝난 뒤이므로 돌려줄 것이 없다
+```
+
+`findLiving` 이 `RefreshToken` 을 반환하는 것과 대비된다 — 그것은 3-3-B·C 가 실제로 쓸 값(`id` / `familyId` / `userId`)이라 반환형이 일을 한다.
+
+#### 현재 상태 — 배선이 남았다 (다음 작업)
+
+```text
+RefreshTokenMapper.markUsed        ✅ int markUsed(@Param("id") Long id)
+RefreshTokenMapper.xml             ✅ <update id="markUsed"> — NOW() + 조건부 WHERE
+RefreshTokenService.markUsed       ✅ 0 행이면 already used (race)
+rotate(rawToken) + 컨트롤러 배선    ✅ 완료 (2026-09-18)
+```
+
+**지금 `markUsed` 는 아무도 부르지 않는 죽은 코드다.** 3-2 를 A(배선 + 조회가 실제로 도는 것 확인) → B(판정) 로 쪼갠 것과 같은 상황이고, 위 `#{id}` 오타가 그 판단이 옳았다는 증거다 — 실행하기 전에는 드러나지 않았다.
+
+```text
+RefreshTokenService   public void rotate(String rawToken)
+                          RefreshToken row = findLiving(rawToken);
+                          markUsed(row.getId());
+                      ← B 에서 issue(row.getUserId(), row.getFamilyId()) 가 여기 붙는다
+                      markUsed 를 private 로 내린다
+
+AuthController        refreshTokenService.rotate(refreshToken);   findLiving 호출을 대체
+```
+
+`rotate()` 의 반환형은 A 에서 `void` 로 둔다. **B 에서 반드시 바뀌지만**(새 refresh 원문 + `userId`), 지금 반환할 값이 존재하지 않는데 타입만 먼저 만드는 것은 선행 구현이다.
+
+#### 배선 후 확인할 것 ([1]~[4] 수행 완료)
+
+```text
+[1] 정상 쿠키로 갱신        200 + psql 로 used_at 찍힘 + 로그의 UPDATE 파라미터에 id
+[2] 같은 쿠키로 재호출      401  already used
+    ★ 3-2 에서 psql 로 만들어야 했던 상태에 처음으로 실제 경로로 도달한다
+[3] psql 로 used_at 을 미리 채우고 갱신   401  already used   (race 가 아니다)
+[4] 회귀 — 로그인 후 새 쿠키로는 정상 동작
+```
+
+`#{id}` 수정이 실제로 도는 것을 확인하는 것이 [1] 의 절반이다.
+
+**`already used (race)` 경로는 진짜 경합 없이는 도달하기 어렵다.** 코드가 존재한다는 것까지만 확인하고 도달하지 못했다는 사실을 남기는 것이 정직한 기록이다. 굳이 본다면 `findLiving` 과 `markUsed` 사이에 디버거로 멈춰두고 다른 요청을 보내는 방법이 있다.
+
+#### 검증 기록 — 3-3-A 배선 (실제 요청, Swagger, 2026-09-18)
+
+```text
+11:14:32  login     INSERT 18번 행 (user 19, hash cae5c3d53b17ac88…)                200
+[1] 11:14:40  refresh   lookup hashPrefix=cae5c3d53b17ac88
+                        markUsed Parameters: 18(Long) → Updates: 1                    200
+                        psql: 18번 행 used_at = 11:14:40.049949
+[2] 11:14:44  refresh   같은 hashPrefix, findByTokenHash Total: 1
+                        Refresh failed: already used  (race 아님, UPDATE 미실행)       401
+    11:14:48  refresh   [2] 와 동일                                                   401
+
+11:19:36  login     INSERT 19번 행 (hash 207a7edaeaab5cd7…)                           200
+          DB 툴(auto-commit 꺼짐) 에서 UPDATE used_at — 커밋하지 않은 채 방치
+[race] 11:20:12  refresh   findLiving 통과 (미커밋 변경은 안 보임, READ COMMITTED)
+                           markUsed Parameters: 19(Long) → 행 락 대기 (pg_stat_activity: pid 60 blocked_by 36)
+       11:21:59  DB 툴 COMMIT → UPDATE 재개, WHERE 재평가 → Updates: 0
+                           Refresh failed: already used (race)                        401 (107007ms)
+[3] 11:23:04  refresh   같은 쿠키, 커밋된 used_at → findLiving 에서 걸림
+                        Refresh failed: already used  (race 아님, UPDATE 미실행)       401
+[4] 11:25:58  login     INSERT 20번 행 (hash ef21d5044e9f64df…)                    200
+    11:26:00  refresh   markUsed Parameters: 20(Long) → Updates: 1                 200
+```
+
+```text
+검증 요약   [1] 200 + used_at   [2] 401 already used   [3] 401 already used   [4] 200   race 401 already used (race)
+```
+
+- **`#{id}` 수정이 실제로 도는 것을 확인했다.** `WHERE id = ?` + `18(Long)` 바인딩
+- **[2] 에서 `markUsed` 의 UPDATE 가 아예 나가지 않았다.** `findLiving` 사전 검사가 먼저 걸렀다 — 사유 전달(`findLiving`)과 일회용 보장(조건부 `WHERE`)의 역할 분리가 로그로 드러난다
+- **3-2 에서 psql 로만 도달하던 `already used` 갈래에 처음으로 실제 경로로 도달했다**
+- 처음 테스트에서 "안 되는 것 같다"고 느낀 원인은 컨트롤러가 여전히 `findLiving` 을 부르고 있던 것 — 서비스에 `rotate()` 를 만들고 호출부를 바꾸지 않았다. 16·17번 행의 `used_at` 이 `NULL` 인 것이 그 흔적이다
+- 응답 body 만으로는 판정하지 않았다. 다섯 실패가 같은 봉투이므로 `hashPrefix` 일치 + 로그 사유로 판정했다
+- **`already used (race)` 에 실제로 도달했다 — 의도하지 않은 경로로.** DB 툴의 auto-commit 이 꺼져 있어 `used_at` UPDATE 가 트랜잭션 안에 남았고, 그것이 디버거 대신 "확인과 갱신 사이의 틈"을 만들었다
+  - `findLiving` 은 미커밋 값을 보지 못해 통과했다 (READ COMMITTED)
+  - 앱의 UPDATE 는 행 락을 기다렸고, 커밋 후 PostgreSQL 이 **WHERE 를 최신 커밋 값으로 재평가**해 0 행이 됐다
+  - "일회용의 진짜 보장은 조건부 `WHERE` 한 줄이다"가 실제 동작으로 증명됐다. 조건이 없었다면 이 요청은 200 이었다
+- **밟은 것 — 커밋 안 된 트랜잭션이 요청을 107초 붙잡았다.** Swagger 는 무한 로딩으로 보였다. 락 대기는 앱 로그에 아무것도 남기지 않으므로 `pg_stat_activity` / `pg_blocking_pids()` 로 찾았다
+- **밟은 것 — `used_at` (11:08:05) 이 `created_at` (11:19:36) 보다 이르다.** PostgreSQL 의 `NOW()` 는 문장 시각이 아니라 **트랜잭션 시작 시각**이고, 그 DB 툴 트랜잭션은 11:08 부터 열려 있었다. 수동 조작으로 생긴 데이터 이상이며 앱 코드의 문제는 아니다 — 앱은 요청마다 짧은 트랜잭션이라 차이가 없다
+
+#### 정리 — Swagger 설명 (완료)
+
+`summary` 를 3-3-A 로 바꾸고 "현재 구현 범위" 문단에 **한 번 성공하면 기존 쿠키가 즉시 무효가 되어 재호출은 401** 이라는 사실을 적었다. Swagger 의 `refreshToken` 입력칸은 비워 둔다는 안내도 추가했다(브라우저가 JS 의 `Cookie` 헤더 설정을 막아 값을 넣어도 전송되지 않는다 — 이번 검증 중 실제로 헷갈린 지점).
+
+**함께 고친 것 — 텍스트 블록 들여쓰기.** 실패 문단의 첫 줄이 0열에 붙어 있었다. 자바 텍스트 블록은 **가장 덜 들여쓴 줄을 기준으로** 공통 공백을 걷어내므로, 그 한 줄 때문에 나머지 모든 줄이 20칸 들여쓰기를 그대로 달고 나갔다. Swagger 는 description 을 Markdown 으로 렌더링하고 4칸 이상 들여쓴 줄은 코드 블록이 된다.
+
+전체 정리(반환 타입 / 새 Access Token)는 3-3-C 에서 한다.
+
+### 완료 — Refresh Token 3-3-B (새 refresh 발급 + family 물려받기, 2026-09-18)
+
+```text
+1  issue() 분리 — public issue(userId) → private issue(userId, familyId)    ✅
+2  rotate() 가 issue(row.getUserId(), row.getFamilyId()) 를 부르고 원문 반환   ✅
+4  컨트롤러 쿠키 재설정 — addRefreshTokenCookie() 로 login / refresh 공용    ✅ 완료 (검증 완료)
+   → 검증 중 500 발견: family_id 가 null 로 읽힌다                          ✅ 해결 (UuidTypeHandler)
+3  @Transactional (NOW() 일치 + 롤백 실험 "있을 때" 칸)                       ✅ 완료
+```
+
+3 과 4 의 순서를 바꿨다. 쿠키가 연결돼 있어야 롤백 실험에서 "없이 / 있을 때" 의 차이를 "같은 쿠키로 재호출 → 401 / 200" 으로 비교할 수 있다.
+
+#### 결정 — `issue` 시그니처는 public(userId) + private(userId, familyId)
+
+"family 는 로그인에서 태어난다"는 규칙을 `RefreshTokenService` 안에 가둔다. `familyId` 를 매개변수로만 받게 하면 `UserService` 가 family 개념을 알게 되고(3-2 에서 `RefreshTokenProvider` 를 컨트롤러에서 걷어낸 것과 같은 누수), `null` 이면 새로 만드는 방식은 호출부에서 의미가 안 보인다. `UserService.login` 은 수정 없이 그대로 동작한다.
+
+`rotate()` 반환형은 `String`(새 원문) 하나다. `userId` 는 3-3-C 의 새 Access 에서 처음 필요하므로 지금 record 를 만들지 않는다 — 3-3-A 의 "반환할 값이 없는데 타입부터 만들지 않는다"와 같은 기준.
+
+#### 밟은 것 — 원문을 두 번 만들고 저장하지 않은 쪽을 반환했다
+
+본문을 private 로 **옮기는 대신 복사**해서 `createToken()` 이 public / private 양쪽에 남았다. DB 에는 `hash(B)`, 쿠키에는 `A` — 로그인은 200 이고 쿠키도 붙지만 첫 refresh 부터 항상 `not found`. 실행 전 리뷰에서 잡았다. **생성·해싱·저장·반환은 한 메서드에서 한 번에** 일어나야 한다.
+
+#### 밟은 것 — MyBatis 가 `family_id` 를 조용히 null 로 읽는다 (검증 중 발견, 2026-09-18)
+
+curl 로 login → refresh 시 첫 refresh 가 **500**:
+
+```text
+markUsed  23(Long) → Updates: 1
+insert    Parameters: 26(Long), 8dbfe8…(String), null, 1209600(Long)     ← familyId = null
+PSQLException: null value in column "family_id" violates not-null constraint
+  Failing row contains (24, …)   ← 시퀀스만 소비. DB 에서 id 22·24 가 비어 있는 흔적
+```
+
+**MyBatis 3.5.17 에는 `UUID` TypeHandler 가 없다** (jar 확인, 핸들러 45 개 중 없음).
+
+```text
+쓰기  #{familyId}      핸들러 없으면 setObject 로 넘기고 PG 드라이버가 네이티브로 받는다 → 동작
+읽기  자동 매핑        필드 타입의 핸들러가 없으면 그 컬럼을 건너뛴다
+                       autoMappingUnknownColumnBehavior 기본값 NONE → 경고도 없다
+```
+
+- 2단계 기록의 "UUID 처리가 그냥 됐다"는 **쓰기 방향만** 확인한 것이었다. 읽기도 된다고 가정한 것이 함정
+- **3-2 부터 `familyId` 는 계속 null 이었다.** 읽는 코드가 3-3-B 에서 처음 생겨 드러났다
+- SELECT 로그에는 `family_id` 가 컬럼 목록에 있다 — SQL 이 아니라 **객체 매핑 단계**에서 버려져 SQL 로그로는 보이지 않는다
+- 같은 행의 `user_id` 는 `26(Long)` 으로 정상 — `Long` 은 핸들러가 있고 `UUID` 는 없다. 컬럼 하나만 빠진 것이 원인을 가리켰다
+- `DataIntegrityViolationException` 은 catch-all 로 떨어져 500 + 스택트레이스. 조용히 삼키지 않은 덕에 원인을 찾았다
+
+**조용한 로그아웃이 실제 장애로 재현됐다.** `@Transactional` 이 없어 UPDATE 는 커밋되고 INSERT 만 실패했다. 바로 다음 요청(16:16:07.607)은 `already used` 401 — 사용자는 아무 잘못 없이 로그아웃된다. 3단계 롤백 실험의 "없이" 칸이 임시 `throw` 없이 진짜 장애로 채워졌다.
+
+수정 방향 — **A + WARNING 채택** (2026-09-18, 사용자 결정):
+
+```text
+A  BaseTypeHandler<UUID> 구현 + mybatis.type-handlers-package 등록     전 매퍼 양방향 해결
+B  findByTokenHash 에만 resultMap + typeHandler                         다음 UUID 조회(4단계)에서 다시 밟음
+C  도메인 familyId 를 String 으로                                        타입 안전성 상실
++  auto-mapping-unknown-column-behavior: WARNING                        조용한 누락 자체를 드러낸다
+```
+
+검증 계정: `rotatetest01` (user_id 26) — curl 테스트용으로 생성.
+
+#### 해결 — `UuidTypeHandler` + WARNING (2026-09-18)
+
+```text
+typehandler/UuidTypeHandler   BaseTypeHandler<UUID>
+                              쓰기 ps.setObject(i, uuid) / 읽기 getObject(col, UUID.class) × 3
+application.yaml              mybatis.type-handlers-package: com.jiralite.backend.typehandler
+                              mybatis.configuration.auto-mapping-unknown-column-behavior: warning
+```
+
+순서를 **WARNING 먼저 → 핸들러**로 뒀다. 핸들러를 먼저 넣으면 경고가 뜰 일이 없어 설정이 누락을 잡는지 확인할 기회가 사라진다. 단, **WARNING 이 잡는 것은 "핸들러가 없다"이지 "핸들러가 틀렸다"가 아니다** — 빈 본문 핸들러를 등록하면 null 인데 경고도 사라진다. 그래서 본문을 채운 뒤에 등록했다.
+
+`type-handlers-package` 는 starter 속성이라 `mybatis` 바로 아래에 둔다. `configuration` 아래에 넣으면 에러 없이 무시된다.
+
+#### 검증 기록 — 3-3-B 회전 (curl, `rotatetest01`, 2026-09-18 17:07)
+
+```text
+login        200  Set-Cookie bvUQcwCN…                  → 27
+refresh 1    200  Set-Cookie sekR-fSo…                  27 used → 28
+refresh 2    200  Set-Cookie v01pk8su…                  28 used → 29
+refresh 3    200  Set-Cookie prHUAzWN…                  29 used → 30
+쿠키 저장소  refreshToken 1 개 (Path 일치 → 덮어쓰기)
+옛 쿠키(login 시점) 재사용    401  already used
+그 직후 현재 쿠키             200  30 used → 31    ← 4단계에서 401 로 바뀌어야 할 지점
+```
+
+- 27~31 모두 **같은 `family_id`** (`943b5044…`), 맨 위 행만 `used_at` NULL
+- **옛 쿠키 재사용 후에도 family 가 살아 있다.** 지금은 재사용을 거절만 하고 family 를 죽이지 않는다 — 4단계(재사용 탐지)의 검증 기준이 이 200 → 401 이다
+- **`NOW()` 기준선 (트랜잭션 없음):** 29 `used_at` 17:07:52.351796 / 30 `created_at` 17:07:52.354980 — 3ms 차이. 두 문장이 각자 자기 트랜잭션에서 `NOW()` 를 읽는다. `@Transactional` 후 이 둘이 **정확히 같아져야** 한다
+
+#### 검증 기록 — `@Transactional` ① NOW() 일치 (curl, 2026-09-18 17:11)
+
+`rotate()` 한 곳에만 `org.springframework.transaction.annotation.Transactional`. `markUsed` / private `issue` 에는 붙이지 않았다.
+
+```text
+old_id | used_at                     | new_id | created_at                  | same
+    33 | 17:11:23.899934             |     34 | 17:11:23.899934             | t     ← @Transactional
+    32 | 17:11:23.853074             |     33 | 17:11:23.853074             | t     ← @Transactional
+    30 | 17:08:01.287958             |     31 | 17:08:01.290450             | f     ← 붙이기 전
+```
+
+**로그를 뒤지지 않고 값으로** 한 트랜잭션을 증명했다. `NOW()` 는 트랜잭션 시작 시각이므로 UPDATE 와 INSERT 가 같은 트랜잭션에 있을 때만 같다. 3-3-A 의 DB 툴 사건(`used_at` 이 `created_at` 보다 11 분 이른 행)에서 밟은 성질이 여기서 증거가 됐다.
+
+#### 검증 기록 — `@Transactional` ② 롤백 실험 (curl, 2026-09-18 17:14~17:15)
+
+`rotate()` 의 `issue(...)` 다음에 임시 `throw new RuntimeException("rollback test")`.
+
+```text
+17:14:24  login     35 INSERT                                               200
+          refresh   markUsed(35) + issue INSERT(36) → throw                 500
+                    35 used_at NULL (UPDATE 롤백) / 36 없음 (INSERT 롤백) / 쿠키 변화 없음
+          (throw 제거, 재시작)
+17:15:20  refresh   같은 쿠키(35) → 35 used + 37 INSERT, used_at = created_at  200
+```
+
+| | `@Transactional` 없이 (UUID 버그, 16:16) | 있을 때 (17:14) |
+|---|---|---|
+| 옛 행 `used_at` | 찍힘 (커밋) | **NULL (롤백)** |
+| 새 행 | 없음 (INSERT 자체가 실패) | **없음 (롤백)** |
+| 같은 쿠키로 재호출 | **401 already used** — 조용한 로그아웃 | **200** |
+
+- "없이" 칸은 임시 `throw` 가 아니라 **진짜 장애**(family_id null)로 채워졌다
+- **시퀀스는 롤백되지 않는다.** 36 은 번호만 소비됐다 — 동시성을 위한 설계이며 PK 의 빈 번호는 버그가 아니다
+- **밟을 뻔한 것 — 되돌릴 때 `issue()` 가 두 번 남는다.** 실험 코드가 `String newToken = issue(...)` + `if (true) throw` + `return issue(...)` 였다. `if` 만 지우면 refresh 한 번에 두 행이 INSERT 되고 첫 행은 원문을 아무도 모르는 고아 행이 된다(에러 없이 200). `return issue(...)` 한 줄로 되돌렸고, 17:15 검증에서 **새 행이 37 하나뿐**임을 확인했다
+
+#### 정리 — Swagger 설명 (3-3-B)
+
+`summary` 를 3-3-B 로, 설명에 회전 동작(매 호출 새 쿠키 / 옛 쿠키 401 / 실패 시 한 트랜잭션으로 롤백)을 적었다. Access Token 미발급(3-3-C), 재사용 탐지 부재(4단계)를 범위로 명시했다.
+
+#### 3-3-B 완료 (2026-09-18)
+
+```text
+issue() 분리 + family 물려받기          ✅
+rotate() 가 새 원문 반환                 ✅
+컨트롤러 쿠키 재설정 (공용 메서드)        ✅
+UuidTypeHandler + WARNING               ✅ (검증 중 발견한 버그)
+@Transactional                          ✅ NOW() 일치 + 롤백 실험
+Swagger 설명                             ✅
+```
+
+다음은 **3-3-C** — 새 Access Token + 반환 타입 `ApiResponse<TokenResponse>` + "만료 → 401 → 갱신 → 재시도" 전체 시나리오 회귀. → **완료. 아래 참조.**
+
+### 완료 — Refresh Token 3-3-C (새 Access Token + 전체 시나리오 회귀, 2026-09-21)
+
+```text
+C-1  rotate() 반환형 확장 — userId 를 밖으로 내보낸다        ✅ 완료
+C-2  새 Access Token 발급 + 응답 타입 교체                    ✅ 완료 (이중 회전 버그 발견·수정)
+C-3  전체 시나리오 회귀 (만료 → 401 → 갱신 → 재시도)          ✅ 완료
+```
+
+3-1·3-2·3-3-A·B 와 같은 기준으로 셋으로 쪼갰다 — 실패했을 때 원인이 **userId 가 안 넘어왔다 / Access 가 안 만들어졌다 / 봉투가 안 바뀌었다** 로 갈라지지 않게 한다. C-1 직후는 겉보기 동작이 3-3-B 와 완전히 같고, 그것이 C-1 의 통과 기준이다.
+
+#### 결정 — 새 Access Token 은 `UserService.reissue()` 가 조합한다
+
+```text
+A안  RefreshTokenService.rotate() 안에서 jwtTokenProvider 까지 부른다
+B안  컨트롤러가 rotate() 결과로 Access 를 만든다
+C안  rotate() 는 (새 원문 + userId) 만 반환하고 UserService.reissue() 가 둘을 조합한다   ← 채택
+```
+
+A안은 `RefreshTokenService` 가 다른 토큰 종류의 발급까지 알게 된다. 이 클래스의 책임은 refresh 하나의 생애주기다.
+
+B안은 3-3-A 에서 이미 기각한 형태다. 그때 컨트롤러가 `findLiving` → `markUsed` 절차를 아는 구조를 "보안 세부를 컨트롤러가 아는 것은 계층상 맞지 않다"며 걷어냈는데, **"갱신 = 회전 + Access 재발급"이라는 절차를 컨트롤러가 아는 것**은 같은 종류의 누수다.
+
+C안이면 `UserService.login()` 이 이미 `createAccessToken` + `refreshTokenService.issue()` 를 조합하는 자리이므로 **토큰 쌍을 만드는 지점이 한 곳으로 모인다.** 컨트롤러의 `login` 과 `refresh` 가 같은 모양이 된다.
+
+`reissue()` 에는 `@Transactional` 을 붙이지 않는다. DB 를 건드리는 것은 `rotate()` 안이 전부이고 경계는 3-3-B 에서 이미 거기에 걸었다. 바깥에 한 겹 더 두르면 3-3-B 의 `NOW()` 일치 검증이 무엇을 증명한 것인지 흐려진다.
+
+**재발급 시 사용자 존재를 다시 확인하지 않는다.** 삭제된 사용자에게 새 Access 가 나가도, 그 토큰으로 보호 API 를 치면 `JwtAuthenticationFilter` 가 `findAuthUser` 로 DB 를 조회해 `null` 이면 401 이다. 판정 지점이 이미 하나 있으므로 두 벌로 만들지 않는다.
+
+#### 결정 — `RotateResult` record 를 만든다 (3-3-A·B 기준의 귀결)
+
+3-3-A 에서 `void`, 3-3-B 에서 `String` 이었던 이유는 매번 같았다 — "반환할 값이 없는데 타입부터 만들지 않는다". C-1 에서 처음으로 돌려줄 값이 둘이 된다.
+
+**새로 INSERT 한 `RefreshToken` 행을 그대로 반환하면 되지 않는가?** 안 된다. 그 행에는 **원문이 없다** — 해시만 저장하기 때문이다(2단계 결정). 원문은 메모리에만 잠깐 존재하고 쿠키로 나가면 끝이다. 이 비대칭이 별도 타입이 필요한 진짜 이유다.
+
+#### 결정 — `LoginResponse` / `LoginResult` 를 `TokenResponse` / `TokenResult` 로 rename
+
+두 엔드포인트가 같은 것을 내려보내므로 이름이 그 사실을 말하게 한다. `LoginResponse` 가 담는 것은 "로그인 결과"가 아니라 Access Token 하나다.
+
+필드가 같은 `RefreshResponse` 를 따로 만드는 안은 택하지 않았다 — 나중에 한쪽만 고치는 사고를 부른다. Response 와 Result 를 **함께** 바꿨다. 한쪽만 바꾸면 "Response 는 Token 인데 Result 는 Login" 이 되어 더 어색해진다.
+
+#### 밟은 것 — 한 요청에 회전이 두 번 일어났다 (C-2)
+
+C-1 에서 `.rawToken()` 만 붙여 살려둔 줄을 지우지 않고 `reissue()` 를 그 아래에 덧붙였다.
+
+```java
+String rawToken = refreshTokenService.rotate(refreshToken).rawToken();   // 회전 1회차
+addRefreshTokenCookie(httpServletResponse, rawToken);
+TokenResult tokenResult = userService.reissue(refreshToken);             // 회전 2회차
+```
+
+`refreshToken` 은 쿠키로 들어온 원문 그대로다. 1회차가 그것을 소비하면 2회차는 죽은 토큰으로 `findLiving` 을 다시 부른다.
+
+```text
+1회차 rotate(R1)   R1 used 찍힘 → R2 INSERT.  커밋됨
+                   addRefreshTokenCookie(R2)   Set-Cookie 가 응답에 붙는다
+2회차 rotate(R1)   findLiving(R1) → already used → 401
+```
+
+**모든 refresh 요청이 401 이 되는데, 그 직전에 R1 은 이미 죽었다.** 3-3-B 의 조용한 로그아웃과 증상이 같지만 원인이 다르다 — 그때는 트랜잭션 경계가 없어서였고, 이번엔 **경계는 멀쩡한데 경계를 두 번 통과**했다. `@Transactional` 은 1회차를 롤백해주지 않는다. 1회차는 정상 종료했으므로 되돌릴 이유가 없다.
+
+응답도 모순된다. `addRefreshTokenCookie` 가 예외보다 먼저 실행되므로 클라이언트는 **401 응답에 유효한 새 쿠키가 실려 오는** 상태를 받는다.
+
+- **컴파일도 통과하고 두 메서드 이름 다 그럴듯하다.** 기능을 "추가"하는 작업이라 기존 줄을 "대체"하는 것으로 보이지 않았다
+- 실제 요청 한 번이면 즉시 드러난다. 단계를 쪼개고 매번 회귀를 돌리는 이유
+- 수정 후 **`AuthController` 의 `RefreshTokenService` 의존성이 아무도 쓰지 않게 되어 함께 제거했다.** 이것이 단순한 정리가 아니다 — 3-2 에서 `RefreshTokenProvider` 주입을 걷어내고 3-3-A 에서 B안을 기각한 결정이 **실제로 안착했다는 증거가 이 의존성이 사라지는 것**이다. 남겨두면 다음에 또 컨트롤러에서 `rotate()` 를 부르는 길이 열려 있고, 방금 그 길로 한 번 갔다
+
+#### 밟은 것 — `issue()` 를 생성자 인자 안에 넣었다 (C-1 리뷰에서 수정)
+
+```java
+return new RotateResult(issue(row.getUserId(), row.getFamilyId()), row.getUserId());
+```
+
+`issue()` 는 `INSERT` 하는 호출이다. 부작용이 있는 호출은 **호출 횟수와 순서가 곧 동작**인데, 인자 위치에 들어가면 "객체 하나 만든다"로 읽힌다.
+
+3-3-B 에서 롤백 실험을 되돌릴 때 `issue()` 가 두 번 남을 뻔했던 것을 잡아낸 것은 그 호출이 **줄 맨 앞에 있어서**였다. 인자 안으로 들어가면 같은 사고가 다음엔 안 보인다 — 에러도 안 나고 200 이 나가므로 행을 세기 전에는 드러나지 않는다. 지역변수로 분리했고, 회귀에 **"갱신 1회 = 새 행 1개"** 를 명시적인 확인 항목으로 넣었다.
+
+변수명도 `refreshToken` → `row` 로 바꿨다. 컨트롤러의 `refreshToken`(쿠키 원문)과 같은 이름이라, 4단계에서 행과 원문을 한 메서드에서 같이 다룰 때 충돌한다.
+
+#### 검증 기록 — C-1 (curl, `claudetest01` user 27, 2026-09-21 14:30)
+
+```text
+login → refresh 2회        200 / 200 / 200   쿠키 매번 변경
+옛 쿠키 재사용              401 INVALID_REFRESH_TOKEN
+그 직후 현재 쿠키           200              옛 쿠키 거절이 현재 쿠키를 죽이지 않는다
+쿠키 없이                   401
+```
+
+```text
+ id | family_id   | created_at   | used_at
+ 46 | 246ac99a…   | 57.736523    | 57.809653
+ 47 | 246ac99a…   | 57.809653    | 57.890018
+ 48 | 246ac99a…   | 57.890018    | (NULL)
+```
+
+행이 정확히 3개(login 1 + refresh 2) — **갱신 1회당 INSERT 1행.** 고아 행 없음. `used_at = 다음 행 created_at` 이 두 쌍 모두 일치해 `@Transactional` 유지도 확인했다.
+
+#### 밟은 것 — 같은 초에 발급된 Access Token 은 문자열까지 같다 (C-2 검증 중)
+
+C-2 검증에서 login / refresh 1 / refresh 2 의 `accessToken` 이 **완전히 동일한 문자열**이었다. 옛 토큰을 그대로 돌려주는 것처럼 보였다.
+
+```text
+login      iat 1789970217  exp 1789972017
+refresh 1  iat 1789970217  exp 1789972017     ← 세 요청이 전부 14:56:57 안에서 끝났다
+refresh 2  iat 1789970217  exp 1789972017
+```
+
+**JWT 의 시각 클레임은 초 단위다.** `sub` 가 같고 `iat`/`exp` 가 같으면 페이로드가 같고, 서명은 결정적이므로 결과 문자열이 바이트까지 같아진다. 14초 뒤 다시 호출하니 `iat 1789970231` 로 달랐다 — `createAccessToken` 이 매번 `Instant.now()` 를 읽으므로 정상이다.
+
+- **"갱신됐다"를 토큰 문자열 비교로 판정하면 안 된다.** 정상 동작을 실패로 읽고 없는 버그를 쫓게 된다. 판정은 **행동**으로 한다 — 만료된 토큰으로 401, 갱신 후 토큰으로 200
+- 3-3-A 의 "응답 body 만으로는 판정하지 않았다"와 같은 기준인데, 이번엔 **body 가 오히려 거짓말처럼 보이는** 방향이었다
+- 같은 사용자가 같은 초에 두 번 로그인해도 Access Token 이 동일하다. Access 는 상태가 없어 문제되지 않는다
+
+#### 밟은 것 — PowerShell 이 refresh 쿠키를 조용히 버린다 (C-3 준비 중)
+
+`Invoke-RestMethod -SessionVariable` 로 로그인했는데 `$S.Cookies.Count` 가 **0** 이었다. 서버는 쿠키를 정확히 내려보내고 있었다.
+
+```text
+Set-Cookie: refreshToken=…; Path=/api/auth/refresh; Max-Age=1209600; …; HttpOnly; SameSite=Lax
+```
+
+원인은 .NET Framework `CookieContainer` 의 규칙이다. **`Set-Cookie` 의 `Path` 가 요청 URI 경로의 접두사가 아니면 거부한다.**
+
+```text
+요청 경로    /api/auth/login
+쿠키 Path    /api/auth/refresh     ← login 의 접두사가 아니다 → 거부
+```
+
+옛 규칙(RFC 2109)이고 **브라우저는 이 검사를 하지 않는다** — RFC 6265 가 이 제약을 명시적으로 없앴다. 그래서 브라우저·Swagger·curl 에서는 3-1 부터 멀쩡히 동작했고 PowerShell 에서만 사라졌다. `Invoke-RestMethod` 는 이 거부를 **조용히 삼켜** 변수만 `null` 이 된다.
+
+- **2단계에서 쿠키 `Path` 를 좁힌 설계가 틀린 것이 아니라, 클라이언트마다 쿠키 규칙 해석이 다르다는 것이 드러났다.** "브라우저에서 되니까 된다"는 HTTP 클라이언트 전반에 대해 참이 아니다 — Part B 에서 axios 로 붙일 때 같은 종류를 또 만난다
+- 우회: 로그인 응답의 `Set-Cookie` 를 직접 파싱해 `WebRequestSession` 에 `Cookie` 객체로 심는다. **한 번 심고 나면 이후 회전은 자동으로 갱신된다** — refresh 요청의 경로는 `/api/auth/refresh` 라서 위 규칙에 걸리지 않는다
+- Swagger UI 로 C-3 를 끝까지 할 수 없는 별개의 이유도 있었다. `OpenApiConfig` 에 `SecurityScheme` 이 없어 **Authorize 버튼이 없고**, 보호 API 를 토큰으로 호출할 방법이 UI 에 없었다 → **해소했다. 아래 참조**
+
+#### 밟은 것 — 검증을 여러 호출로 나눴다가 `$A1` 이 통째로 비었다
+
+첫 C-3 시도에서 `[4] refresh` 가 401 이었다. 앱이 아니라 실행 방식 문제였다 — 쉘 세션이 호출 간에 유지되지 않아 `$A1` / `$S` 가 `null` 이 됐고, 그래서 `[3]` 의 401 은 "만료된 토큰이 거절된 것"이 아니라 **"토큰을 아예 안 보낸 것"** 이었다.
+
+특정한 단서는 `A1 -eq A2 → True` 한 줄이다. 서로 다른 시점의 두 토큰이 같을 리 없으니 둘 다 null 이라는 뜻이다(바로 위 "같은 초" 성질 때문에 이 추론에 단서가 하나 더 필요했다). 성공 회차에서는 같은 줄이 `False` 다.
+
+**3-4 회귀 때 `$T` 가 비어 `(token: false)` 가 나왔던 것과 정확히 같은 함정이다.** 그때 회귀 표에 "헤더 없음" 줄을 넣어둔 이유가 이것이고, 이번엔 그 줄 없이 돌려서 한 번 속았다.
+
+#### 검증 기록 — C-3 전체 시나리오 (PowerShell, `c3test01` user 29, 2026-09-21 15:08~15:10)
+
+`jwt.access-token-expiration` 을 임시로 `1m` 로 낮추고 재기동했다. **한 세션 안에서 연속으로** 수행했다.
+
+```text
+[1] login         200  R1=syVwAknK  {"sub":"29","iat":…933,"exp":…993}   ← 수명 60초
+[2] projects A1   200
+      ─ 70초 대기 ─
+[3] projects A1   401   ★ 만료
+[4] refresh       200  R2=TjwWv-go  {"sub":"29","iat":…1003,"exp":…1063}
+      A1 -eq A2 ?  False           새 토큰, exp 가 갱신 시점 기준으로 재계산
+[5] projects A2   200   ★ 재시도 성공
+[6] refresh R1    401   already used
+[7] refresh none  401   cookie missing
+```
+
+```text
+ id | family_id   | created_at   | used_at
+ 63 | 5a6b6e37…   | 15:08:53     | 15:10:03.143186
+ 64 | 5a6b6e37…   | 15:10:03.143186 | (NULL)
+```
+
+- **`[2] 200 → [3] 401 → [4] 200 → [5] 200` 이 끊김 없이 한 흐름에서 나왔다.** 2026-08-21 에 Refresh Token 을 Access Token 바로 뒤가 아니라 **검증 필터 뒤로 미룬 결정이 여기서 회수된다** — 필터가 없었다면 `[3]` 이 200 이라 나머지 세 줄이 아무것도 증명하지 못했다
+- 갱신 1회 = 새 행 1개, family 동일, `used_at = created_at` (`@Transactional` 유지)
+- 검증 후 `access-token-expiration` 을 `30m` 으로 복구하고 `git diff` 가 비어 있는 것을 확인했다
+
+#### 정리 — Swagger 설명 (3-3-C)
+
+`summary` 를 3-3-C 로 바꾸고 새 Access Token 이 `data.accessToken` 으로 내려가는 것, 로그인 응답과 같은 `TokenResponse` 인 것을 적었다. "data 는 null" 문단을 걷어냈다.
+
+이번 단계에서 밟은 두 가지도 설명에 넣었다 — **같은 초에 발급하면 토큰 문자열이 같아진다**(정상), **브라우저가 아닌 클라이언트는 `Path` 불일치로 쿠키를 버릴 수 있다**(서버가 아니라 클라이언트를 먼저 의심한다). 범위로는 재사용 탐지 부재(4단계)와 로그아웃 부재(5단계)를 남겼다.
+
+#### 정리 — Swagger Authorize 버튼 (2026-09-21)
+
+C-3 를 PowerShell 로 돌려야 했던 이유 중 하나를 없앴다. 기능이 아니라 **이미 도입한 Swagger 의 확장**이다.
+
+```text
+components.securitySchemes.bearerAuth   어떤 인증 수단이 있는가   → Authorize 버튼이 생긴다
+security: [{ bearerAuth: [] }]          어떤 요청에 적용하는가    → 요청에 헤더가 실린다
+```
+
+**둘 다 필요하다.** 앞의 것만 넣으면 버튼은 생기지만 값을 넣어도 요청에 실리지 않는다.
+
+적용 범위는 **전역(`addSecurityItem`)** 으로 했다. 컨트롤러마다 `@SecurityRequirement` 를 붙이는 쪽이 문서로서는 정확하지만, 컨트롤러가 늘 때마다 붙여야 하고 빠뜨리면 조용히 안 된다. 지금 목적은 테스트 편의다.
+
+그 대가로 `signup` / `login` / `refresh` 에도 자물쇠가 붙고 Authorization 헤더가 실린다. **동작에는 영향이 없다** — 셋 다 `permitAll` 이고, 만료된 토큰이 실려도 `JwtAuthenticationFilter` 가 예외를 삼켜 `SecurityContext` 만 빈 채로 통과한다. 3단계에서 "예외를 삼킨다"고 정해둔 동작이 여기서 값을 한다. 문서 정확도가 필요해지면 그 셋에 `@SecurityRequirement(name = "")` 로 전역 설정을 무효화하면 된다.
+
+`scheme("bearer")` 이므로 **Swagger UI 가 `Bearer ` 접두사를 붙인다.** Authorize 창에는 토큰 값만 넣는다 — `Bearer eyJ…` 를 통째로 넣으면 `Bearer Bearer eyJ…` 가 되어 401 이다. `Info` 설명에 그 안내를 넣었다.
+
+검증: 재기동 후 Authorize 버튼 표시 → 로그인 토큰으로 Authorize → 보호 API 200 → Logout 후 같은 요청 401. **마지막 줄이 "헤더가 실려서 200 인지, 원래 열려 있어서 200 인지"를 가른다** (3-4 회귀 표의 "헤더 없음" 줄과 같은 역할).
+
+#### 3-3-C 완료 (2026-09-21)
+
+```text
+RotateResult + rotate() 반환형 확장        ✅
+UserService.reissue()                       ✅ login 과 대칭, @Transactional 없음
+TokenResponse / TokenResult rename          ✅
+AuthController 의 RefreshTokenService 제거   ✅ 계층 결정이 코드로 확인됨
+전체 시나리오 회귀                           ✅ 만료 → 401 → 갱신 → 재시도
+Swagger 설명                                 ✅
+```
+
+**3단계(회전)가 끝났다.** `Refresh Token (HttpOnly Cookie) + 로그아웃` 항목 자체는 아직 완료가 아니다 — 4단계(재사용 탐지)와 5단계(로그아웃)가 남아 있다.
+
+다음은 **4단계 — 재사용 탐지.** 검증 기준은 3-3-B 기록에 이미 남겨둔 그 줄이다: 옛 쿠키를 재사용한 뒤 **현재 쿠키가 200 이던 것이 401 로 바뀌어야 한다.** 지금은 재사용을 거절만 하고 family 를 죽이지 않는다. → **완료. 아래 참조.**
+
+### 완료 — Refresh Token 4단계 (재사용 탐지, 2026-09-21)
+
+```text
+4-A-1  revokeFamily 를 RefreshTokenService 안에 두고 자기 호출로 배선   ✅ 대조군 확보 (의도적으로 동작하지 않는 상태)
+4-A-2  RefreshTokenRevocationService 로 분리 → REQUIRES_NEW 실동작      ✅ 완료
+4-B    갈래별 회귀 (race / revoked / not found / expired)               ✅ 완료
+```
+
+**완료 조건은 3-3-B 기록에 이미 찍혀 있던 줄이다** — 옛 쿠키를 재사용한 뒤 현재 쿠키의 refresh 가 **200 에서 401 로** 바뀌는 것. 설계에서 회전과 탐지를 세트로 묶은 이유("회전만 하고 탐지를 안 하면 탈취자가 먼저 갱신했을 때 서버가 그 사건을 본 적이 없다")가 여기서 닫힌다.
+
+#### 결정 — `revoked` 갈래에서는 무효화하지 않는다
+
+**회전 구조상 한 family 에는 살아 있는 토큰이 최대 하나다.** `rotate()` 가 옛 행을 `used` 로 찍고 새 행 하나를 넣는 것을 한 트랜잭션에서 하고, `markUsed` 의 조건부 `WHERE` 가 동시 회전 중 하나만 통과시키기 때문이다.
+
+따라서 어떤 행이 `revoked` 라는 것은 **그 family 에 죽일 것이 이미 남아 있지 않다**는 뜻이다. 호출해도 `0 rows` 이므로 "안 해도 된다"가 아니라 **할 일이 없다.** (회귀 `[5]` 에서 `revoked_at` 이 마이크로초까지 그대로인 것으로 확인했다.)
+
+이 불변식은 5단계에서 "토큰 하나만 죽일까 family 를 죽일까"를 판단할 때 다시 쓴다.
+
+#### 결정 — 무효화 대상은 **아직 쓸 수 있는 행만**
+
+```text
+A  WHERE family_id = ? AND revoked_at IS NULL                        family 전체
+B  WHERE family_id = ? AND revoked_at IS NULL AND used_at IS NULL    살아 있는 행만   ← 채택
+```
+
+기능상 차이는 없다. 실제로 쓸 수 있는 행은 두 컬럼이 모두 NULL 인 것뿐이라, 소진된 행에 `revoked_at` 을 더 찍어도 막히는 것이 없다.
+
+차이는 **의미**이고, 그 의미는 V4 마이그레이션 주석이 이미 선언하고 있다.
+
+```sql
+-- used_at    정상 회전으로 소진됨
+-- revoked_at 재사용 탐지 / 로그아웃으로 무효화됨
+```
+
+A안이면 한 행에 둘 다 찍혀 "정상 소진됐는데 무효화도 됐다"가 되고, 사후 조사에서 어느 행이 실제로 죽임당한 것인지 구분이 사라진다. B안이면 **`revoked_at` 이 찍힌 행 = 탈취 시점에 살아 있던 토큰**이 되어 기록 자체가 정보를 갖는다. 회귀 `[5]` 의 `83:- 84:17:27:05` 가 그 모습이다.
+
+#### 결정 — 무효화는 회전과 **별개 트랜잭션**에서 커밋한다
+
+이 단계에서 처음으로 **실패 경로가 쓰기를 한다.** 그런데 그 쓰기가 예외와 함께 사라진다.
+
+```text
+InvalidRefreshTokenException extends RuntimeException
+rotate() 의 @Transactional 은 RuntimeException 에서 기본 롤백
+→ revokeFamily 의 UPDATE 도 함께 되돌아간다
+```
+
+```text
+A  Propagation.REQUIRES_NEW 로 별도 트랜잭션                ← 채택
+B  탐지/무효화를 rotate() 트랜잭션 밖으로 (예외를 잡는 바깥 계층)
+C  noRollbackFor 로 이 예외에서는 롤백하지 않게 한다
+```
+
+C 는 **경계 전체의 롤백 규칙을 바꾼다.** `not found` / `expired` 등 같은 예외가 나는 다른 경로에서도 롤백이 꺼지며, "지금은 그 경로에 쓰기가 없다"에 기대는 설정이다. B 는 `GlobalExceptionHandler` 가 비즈니스 쓰기를 하게 되는 모양이 될 수 있다.
+
+A 를 택한 근거는 사실 그 자체다 — **무효화는 회전의 성패와 무관하게 남아야 하는 별개의 사건**이고, 그것을 코드에서 가장 직접적으로 말하는 것이 별도 트랜잭션이다.
+
+#### 결정 — 탐지 호출은 `findLiving` 의 갈래 안에 둔다
+
+대안은 `rotate()` 가 예외를 잡아 사유를 보고 판단하는 것인데, **사유가 문자열(`"already used"`)이라 로그용 문구에 동작을 걸게 된다.** 나중에 문구를 다듬는 순간 탐지가 조용히 멈춘다.
+
+대가는 "조회" 메서드가 쓰기를 한다는 점이다. 지금은 `findLiving` 을 `rotate()` 만 부르므로 문제가 없지만, **5단계에서 로그아웃이 `findLiving` 을 부를 때 탐지도 함께 도는 것이 맞는지** 그때 판단해야 한다. 미리 대비하지 않고 사실만 남긴다.
+
+#### 밟은 것 (의도적으로) — 자기 호출이면 `REQUIRES_NEW` 가 조용히 무시된다
+
+3-3-A 에서 `@Transactional` 을 일부러 나중에 붙인 것과 같은 이유로, **먼저 동작하지 않는 상태를 만들어 보고 갔다.** 대조군이 없으면 "탐지 코드가 아예 없는 것"과 "롤백돼서 사라진 것"의 증상이 완전히 같기 때문이다.
+
+```text
+A-1 (RefreshTokenService 안, this.revokeFamily())
+  [2] 재사용        401  + 로그 "reuse detected: revoked=1"
+  [3] psql          revoked_at 없음
+  [4] 현재 쿠키      200      ← family 가 살아 있다
+```
+
+**로그는 `revoked=1` 이라고 말한다. 거짓이 아니다** — UPDATE 는 실제로 1행을 갱신했고 MyBatis 가 그 숫자를 정확히 돌려줬다. 그런데 직후의 예외로 `rotate()` 의 트랜잭션이 롤백되며 그 UPDATE 가 함께 사라진다.
+
+원인은 프록시다. `@Transactional` 은 메서드 안에 트랜잭션 코드를 넣는 것이 아니라, Spring 이 빈을 **프록시로 감싸서** 등록하고 **프록시가** 경계를 처리한다.
+
+```text
+A-1  target.findLiving() → this.revokeFamily()          프록시를 건너뛴다
+     → 애노테이션을 읽는 코드가 실행될 기회가 없다. 에러도 경고도 없다
+     → UPDATE 가 rotate() 의 T1 안에서 돌고 T1 과 함께 롤백
+
+A-2  target.findLiving() → 주입된프록시.revokeFamily()   프록시를 통과한다
+     → T1 보류, T2 시작 → UPDATE → T2 커밋 (★ 예외보다 먼저 확정)
+     → 이후 T1 이 롤백돼도 T2 는 되돌릴 수 없다
+```
+
+| | A-1 (자기 호출) | A-2 (별도 빈) |
+|---|---|---|
+| 호출 | `this.revokeFamily()` | 주입된 프록시 |
+| `REQUIRES_NEW` | **무시됨** | 동작 |
+| UPDATE 가 도는 트랜잭션 | `rotate()` 의 T1 | 별도 T2 |
+| 예외 후 | T1 롤백 → **UPDATE 소멸** | T2 이미 커밋 → **남음** |
+| 로그 | `revoked=1` | `revoked=1` |
+| DB `revoked_at` | 없음 | **있음** |
+| `[4]` | **200** | **401** |
+
+- **같은 코드, 같은 애노테이션, 같은 SQL 이다.** 달라진 것은 *누구를 통해 부르느냐* 하나뿐이다
+- **로그 줄이 두 경우 완전히 같다.** 로그만 근거로 삼았다면 A-1 을 완료로 기록했을 것이고, 그 버그는 **실제 탈취가 일어나기 전까지 아무도 모른다**
+- **3-3-A 의 "자기 호출 함정은 이 구조에 해당하지 않는다"와 모순이 아니다.** 그때는 `markUsed` 가 바깥 트랜잭션을 *물려받으면 됐고*, 이번엔 *분리돼야* 한다. 자기 호출은 **경계를 새로 만드는 일만** 못 한다
+- 같은 클래스에서 자기 프록시를 주입받는 방법도 있지만 순환 참조를 만들고 "왜 자기를 주입받지?"라는 질문을 남긴다. 분리하면 경계가 구조로 보인다
+
+#### 검증 기록 — 4-A-2 핵심 경로 (`a4test01`, 2026-09-21 16:54)
+
+```text
+[1] login               200   A
+[1] refresh A           200   B        78 used → 79
+[2] refresh A 재사용      401          탐지 + family 무효화
+[4] refresh B (현재)     401          ★ 3-3-B 이후 계속 200 이던 줄
+[6] 재로그인             200   C        새 family
+[7] refresh C           200          옛 사고가 새 family 를 막지 않는다
+```
+
+```text
+ id | family_id   | created_at | used_at    | revoked_at
+ 81 | 54b5ccab…   | 35.088787  |            |
+ 80 | 54b5ccab…   | 35.071124  | 35.088787  |
+ 79 | d682a5bb…   | 34.949232  |            | 34.982706    ★ 살아 있던 행만 죽었다
+ 78 | d682a5bb…   | 34.838093  | 34.949232  |              정상 소진. revoked 없음
+```
+
+`[6] [7]` 을 뺄 수 없는 이유 — **탐지가 계정을 잠그지 않는다**를 보는 줄이고, family 단위 무효화를 택한 근거가 거기 있다.
+
+#### 검증 기록 — race 갈래 재현 (2026-09-21 17:23)
+
+**확인하려는 것은 기능이 있다는 것이 아니라 일부러 없다는 것이다.** 3-3-A 에서 우연히 도달했던 경로를 이번엔 의도적으로 만들었다.
+
+```text
+psql    UPDATE refresh_tokens SET used_at = NOW() WHERE id = 82;  + pg_sleep  (커밋 보류)
+앱      그 사이에 refresh
+```
+
+```text
+refresh status=401   소요 6.3초
+ id | created_at | used_at      | revoked_at
+ 82 | 17:23:29   | (수동 UPDATE) | (없음)  ★
+```
+
+- **6.3초라는 소요 시간 자체가 race 경로에 도달했다는 증거다.** `findLiving` 에서 걸렸다면 즉시 401 이고 락을 만날 일이 없다
+- 원리 셋이 겹친다 — **READ COMMITTED**(미커밋 변경이 안 보여 `findLiving` 통과) → **행 락**(`markUsed` 가 대기) → **WHERE 재평가**(커밋 후 최신 버전으로 다시 보아 0 행)
+- `revoked_at` 없음 + 새 행 없음(`rotate()` 통째로 롤백)
+- **3-3-A 에서 로그를 `already used` / `already used (race)` 로 나눠둔 결정이 여기서 값을 냈다.** 그때 합쳤다면 지금 **탭 두 개 연 사용자가 로그아웃된다.** "이미 지나간 사건을 되살릴 수는 없다"고 적어둔 그 정보가 4단계의 오탐 방지 그 자체였다
+- 주의: `BEGIN` 없이 psql 이 바로 커밋하면 `findLiving` 이 먼저 걸러 **`already used`(race 아님)** 가 되고, 그때는 family 가 죽는다. 보려는 갈래가 아니다
+- 실험 후 그 family 는 사실상 로그아웃 상태다(살아 있는 토큰이 없다). 수동 조작의 결과이며 버그가 아니다
+
+#### 검증 기록 — 나머지 갈래 (2026-09-21 17:27)
+
+```text
+[5] revoked      401   revoked_at 이 마이크로초까지 그대로 (83:- 84:17:27:05.19722)
+[6a] not found   401   전체행/revoked 79/3 → 79/3.  행을 못 찾았으니 family 를 알 수도 없다
+[6b] expired     401   expires_at 을 하루 전으로 조작.  revoked_at 없음
+```
+
+| 갈래 | 응답 | `revokeFamily` | 근거 |
+|---|---|---|---|
+| `already used` | 401 | **실행** | 시간차 있는 재사용 = 탈취 의심 |
+| `already used (race)` | 401 | 안 함 | 밀리초 경합 = 동시 갱신 의심 |
+| `revoked` | 401 | 안 함 | 죽일 것이 이미 없다 |
+| `not found` | 401 | 안 함 | family 를 알 수 없다 |
+| `expired` | 401 | 안 함 | 정상 만료 |
+
+**응답은 다섯 갈래 모두 `401 / INVALID_REFRESH_TOKEN` 하나다.** 3-1 의 "응답은 합치고 로그에서만 구분한다"가 유지되고, 그 위에서 **부작용만 갈래별로 다르다.** 밖에서는 구분되지 않는데 안에서는 정확히 하나만 다르게 동작한다.
+
+`expired` 를 무효화하지 않는 이유는 **오래 안 들어온 사용자를 탈취로 취급하게 되기 때문**이다.
+
+#### 관찰 — `TIMESTAMP` 컬럼의 시각이 쓰는 쪽 타임존을 따른다 (범위 밖)
+
+race 재현 중 드러났다.
+
+```text
+82  created_at  17:23:29.181467   ← 앱(JVM, Asia/Seoul)이 쓴 값
+    used_at     08:23:29.994437   ← psql(컨테이너, Etc/UTC)이 쓴 값.  9시간 이르다
+```
+
+3-3-A 의 "`NOW()` 는 트랜잭션 시작 시각" 문제가 아니라 **타임존**이다. 시각 컬럼이 전부 `TIMESTAMP`(타임존 없음)라 `NOW()` 가 **쓰는 쪽 세션의 타임존으로 렌더링된 값**으로 저장된다.
+
+**현재 동작에는 영향이 없다.** 앱의 모든 비교(`expires_at <= NOW()`, `NOW() + interval`)가 같은 커넥션 타임존 안에서 일어나 일관된다. 어긋나는 것은 psql 에서 손으로 읽고 쓸 때뿐이다.
+
+다만 잠재적 지뢰다 — 관리 쿼리를 psql 에서 돌리거나 운영 JVM 의 타임존이 다르면 같은 컬럼에 두 기준의 값이 섞인다. V4 에서 "시각은 기존 테이블과 맞춰 `TIMESTAMP` 로 둔다"고 결정한 것의 대가이며, 나중에 `TIMESTAMPTZ` 전환을 검토할 때 근거가 될 실측으로 남긴다. **4단계 범위가 아니므로 고치지 않았다.**
+
+#### 정리 — Swagger 설명 (4단계)
+
+`summary` 를 4단계로 바꾸고 재사용 탐지 문단을 넣었다. **옛 쿠키를 한 번 내밀면 현재 쿠키도 함께 죽는 것이 의도된 동작**이라는 것(탈취자와 정당한 사용자를 구분할 방법이 없으므로 둘 다 끊고 재로그인을 요구한다), 계정이 잠기지는 않는다는 것, 소진과 무효화를 섞어 기록하지 않는다는 것을 적었다. **다섯 실패가 모두 탐지 대상은 아니라는 것**과 동시 갱신 경합을 제외하는 이유도 명시했다. 범위로는 로그아웃 부재(5단계)만 남았다.
+
+#### 4단계 완료 (2026-09-21)
+
+```text
+RefreshTokenMapper.revokeFamily + XML           ✅ 살아 있는 행만 (used_at IS NULL AND revoked_at IS NULL)
+RefreshTokenRevocationService                    ✅ REQUIRES_NEW, 별도 빈
+findLiving 의 already used 갈래에 배선            ✅
+갈래별 회귀 5종                                   ✅
+Swagger 설명                                      ✅
+```
+
+**회전 + 탐지가 세트로 닫혔다.** 남은 것은 5단계(로그아웃)뿐이다.
+
+#### 다음 작업 — 5단계 로그아웃 (2026-09-21 기준, 시작 전)
+
+설계에서 "저장하기로 한 이상 거의 공짜로 따라온다"고 적었지만, 실제로 **먼저 정할 것이 둘 있다.** 구현을 시작할 때 이 둘부터 결론을 낸다.
+
+**1. 토큰 하나만 죽일 것인가, family 를 죽일 것인가**
+
+4단계에서 확인한 불변식이 이 판단을 바꾼다 — **한 family 에 살아 있는 토큰은 최대 하나다.** 그렇다면 둘의 결과가 같아지는 경우와 갈라지는 경우가 어디인지, `revokeFamily` 를 그대로 재사용할 수 있는지(그러면 메서드 이름이 "재사용 탐지"만 뜻하지 않게 된다)를 함께 본다.
+
+**2. CSRF — 쿠키를 택한 대가를 여기서 정리한다**
+
+설계에 이미 적어둔 문장이 그대로 숙제다.
+
+> refresh 자체는 피해가 제한적이다(새 Access 는 body 로 나가고 CORS 가 다른 Origin 의 응답 읽기를 막는다. 공격자가 할 수 있는 건 강제 회전 정도).
+> **로그아웃은 다르다. CSRF 로 호출되면 강제 로그아웃이라는 실제 피해가 있다.** `SameSite` + `Path` 로 어디까지 막히고 무엇이 남는지 구현 시점에 정리한다.
+
+**3. (4단계에서 넘어온 것) `findLiving` 을 로그아웃이 부를 때 탐지도 함께 돌 것인가**
+
+지금 `findLiving` 의 `already used` 갈래는 `revokeFamily` 를 부른다. 로그아웃이 같은 메서드를 재사용하면 **이미 사용된 토큰으로 로그아웃을 시도한 것만으로 재사용 탐지가 발동한다.** 그게 맞는 해석인지 그때 판단한다 — 4단계 기록의 "미리 대비하지 않고 사실만 남긴다"가 가리키는 지점이다.
+
+#### 결정 — 로그아웃 경로와 쿠키 `Path` (2026-09-22, 사용자 결정)
+
+위 셋보다 먼저 걸린 것이 있다. **쿠키가 `Path=/api/auth/refresh` 라서 `/api/auth/logout` 에는 붙지 않는다.** 브라우저는 요청 경로가 `Path` 로 시작할 때만 쿠키를 싣는다.
+
+- 쿠키 삭제 자체는 된다 — `Set-Cookie` 의 `Path` 는 요청 경로와 무관하므로 어느 응답에서든 `Path=/api/auth/refresh; Max-Age=0` 을 내릴 수 있다
+- **DB 무효화가 안 된다.** 서버가 받는 쿠키가 없으니 어느 family 를 죽일지 모른다. 브라우저에서만 지워지고 행은 살아 있어, 탈취된 사본은 계속 쓸 수 있다. "Stateful 로 저장해야 로그아웃이 가능하다"는 설계 근거가 무너진다
+
+검토한 선택지:
+
+```
+A  POST /api/auth/logout + Path 를 /api/auth 로 넓힘      ← 채택
+B  DELETE /api/auth/refresh (Path 유지)
+C  /api/auth/logout + Access Token 의 userId 로 무효화
+   → "이 기기"가 아니라 "모든 기기" 로그아웃이 되고, Access 만료 시 로그아웃 불가. 범위가 바뀐다
+(  /api/auth/refresh/logout 은 동작은 하지만 B 가 같은 장점(Path 유지)에 preflight 까지 가져 우위.
+   쿠키 Path 라는 구현 제약이 URL 설계로 새어 나온 모양이라 선택지에서 뺐다 )
+```
+
+**A 를 택한 이유**
+
+- **URL 은 구현 제약이 아니라 의도를 드러낸다.** 로그아웃은 login·refresh 와 나란한 인증 동작이다. B 는 `Path` 를 지키려고 URL 을 맞춘 모양이다
+- **넓혀서 잃는 것이 작다.** `Path` 를 좁힌 핵심 이득 — 일반 API(`/api/projects` 등)에 refresh 쿠키가 실리지 않는 것 — 은 `/api/auth` 에서도 유지된다. 추가로 받는 곳은 `/login`, `/signup` 뿐이고 둘 다 쿠키를 읽지 않는다
+- **CSRF 차이가 결정적이지 않다.** B 의 `DELETE` → preflight 이점은 실재한다. 그러나 로그아웃 CSRF 의 피해 상한은 강제 로그아웃이고, 크로스사이트 POST 는 `SameSite=Lax` 가 이미 쿠키를 싣지 않는다. 남는 것은 같은 사이트의 다른 Origin(서브도메인)이며 현재 해당 없다 — 숙제 2번은 이 잔여 위험을 기록하는 것으로 닫는다
+- **1521줄에서 예고한 추출이 강제된다.** 발급 쿠키와 삭제 쿠키의 `Path` 가 한 글자라도 다르면 삭제가 먹지 않으므로 쿠키 생성을 한 곳에 모아야 한다
+
+**대가 / 확인할 것**
+
+- **브라우저의 옛 쿠키(`Path=/api/auth/refresh`)는 새 삭제 쿠키로 지워지지 않는다.** 쿠키는 이름 + `Path` 로 구분되어 공존한다. 개발 중에는 직접 지운다
+- **`Path` 변경 후 refresh 회귀.** `/api/auth/refresh` 에 쿠키가 여전히 붙는지(`/api/auth` 의 하위 경로이므로 붙어야 한다) 실제 요청으로 확인한다
+- 1·3번(토큰 하나 vs family, `findLiving` 재사용 시 탐지)은 여전히 구현 시작 시 결론 낸다 → 1번은 아래에서 결정했다
+
+#### 결정 — 1번: family 단위 무효화, 0행이어도 200 (2026-09-22, 사용자 결정)
+
+**출발점 — 정상 경로에서는 둘이 같은 행을 건드린다.** `revokeFamily` SQL 은 family 전체가 아니라 살아 있는 행만 본다.
+
+```sql
+WHERE family_id = #{familyId}
+    AND used_at IS NULL AND revoked_at IS NULL
+```
+
+불변식(한 family 에 살아 있는 토큰은 최대 하나)과 겹치면 id 기준이든 family 기준이든 **같은 한 행**을 UPDATE 한다. 따라서 판단 기준은 "내민 토큰이 살아 있는 그 토큰이 아닐 때"다.
+
+**갈라지는 경우**
+
+```
+① 로그아웃 ∥ refresh 동시 (탭 두 개 / 401 후 자동 갱신 중)
+   T1 logout   findLiving(R1) 통과
+   T2 refresh  rotate(R1) → R1 used, R2 발급, 커밋
+   T1 logout   무효화
+     id 기준      R1 은 이미 used → 0 행. 로그아웃이 조용히 실패하고 R2 로 세션이 산다
+     family 기준  R2 를 죽인다. 로그아웃 성공
+
+② 불변식이 깨졌을 때
+     id 기준은 살아 있는 두 번째 행을 놓친다. family 기준은 버그가 있어도 정확하다
+```
+
+②의 "깨지는 버그"는 구체적으로 이런 것이다. **이 불변식은 스키마가 아니라 코드 세 군데가 함께 지킨다** — 하나가 무너지면 DB 는 조용히 받아들인다.
+
+- `markUsed` 의 `AND used_at IS NULL` 제거 / 행 수 미확인 → 동시 rotate 둘 다 통과해 R2·R3 가 함께 산다 (4단계 race 실험이 막힌 바로 그 한 줄)
+- `rotate()` 의 `@Transactional` 제거 + `issue` → `markUsed` 순서 → INSERT 만 커밋되면 R1·R2 가 함께 산다 (3-3-B 조용한 로그아웃의 반대 모양)
+- `issue()` 에 기존 `familyId` 가 잘못 넘어감 → 서로 다른 로그인이 한 family 에 섞인다
+- 수동 DB 조작
+
+※ 3-3-C 이중 회전 버그는 여기 해당하지 않는다. 2회차가 `already used` 로 떨어져 살아 있는 행은 R2 하나였다 — 그 버그는 "401 에 유효한 새 쿠키가 실린" 응답 모순이었다.
+
+DB 가 직접 강제하려면 부분 유니크 인덱스(`UNIQUE (family_id) WHERE used_at IS NULL AND revoked_at IS NULL`)가 있다. 5단계 범위 밖이며 도입하지 않는다. family 기준 무효화는 **로그아웃의 정확성을 코드가 지키는 불변식에 걸지 않는** 선택이다.
+
+**family 를 택한 이유** — ①② 모두에서 family 가 옳다. 개념적으로도 family 의 정의가 **"로그인 1회"** 이고, 로그아웃은 그 로그인을 끝내는 것이다. 개별 토큰은 회전이 거쳐 간 중간 상태일 뿐이다.
+
+**재사용 범위 — SQL 은 재사용, 서비스 메서드는 재사용하지 않는다**
+
+- `RefreshTokenMapper.revokeFamily` 는 그대로 쓴다. 이름이 "왜"가 아니라 "무엇을"을 말하므로 로그아웃이 불러도 거짓말이 되지 않는다
+- `RefreshTokenRevocationService.revokeFamily` 는 쓰지 않는다
+    - `log.warn("refresh token reuse detected ...")` — 정상 로그아웃마다 탈취 경보가 찍힌다
+    - 이 서비스가 분리된 이유는 `REQUIRES_NEW` (예외를 던져도 무효화는 커밋돼야 함)다. 로그아웃은 예외로 끝나는 흐름이 아니라 그 경계가 필요 없다
+    - 즉 이름은 중립이지만 **의미는 "재사용 탐지 대응"** 이다
+
+**UPDATE 가 0 행이면(이미 죽은 family) 200 — 로그아웃은 멱등하다**
+
+- **목표는 행위가 아니라 끝 상태다.** "이 세션이 살아 있지 않다"는 상태는 이미 달성됐다. 0 행이 되는 경로(버튼 두 번, 탐지로 이미 죽음, 네트워크 재시도)도 모두 정상 경로다
+- **쿠키 삭제는 DB 결과와 무관하게 항상 한다.** 401 로 거절하는 흐름은 삭제 쿠키를 빠뜨리기 쉽고, 죽은 쿠키가 남아 다음 refresh 마다 401 을 만든다
+- **프론트 루프 방지 (Part B).** "401 → refresh → 재요청" 인터셉터가 로그아웃의 401 을 받으면 로그아웃 → 갱신 → 실패 → 로그아웃 경로가 생긴다. 로그아웃이 항상 성공하면 경로 자체가 없다
+- **호출자가 401 로 할 수 있는 게 없다.** 응답 코드는 호출자의 다음 행동을 바꿀 때 의미가 있다
+
+대가는 실패가 응답에서 보이지 않는다는 것이다. **0 행은 로그로 구분해 `info`/`debug` 로 남긴다.** `warn` 은 아니다 — 정상 경로이기 때문이다. 3-3-A 에서 `already used` / `already used (race)` 를 나눈 것과 같은 기준: 응답은 하나로, 사후 조사 정보는 로그에.
+
+**3번에 미치는 영향 — `findLiving` 을 그대로 쓸 수 없다**
+
+`findLiving` 은 쿠키 없음 / 해시 불일치 / used / revoked / 만료에서 모두 던지고, 그대로 401 이 된다. "항상 200" 과 충돌하므로 로그아웃에는 **던지지 않는 조회**(해시로 행을 찾아 `family_id` 만 얻는 것)가 필요하다.
+
+그러면 3번의 모양이 바뀐다. 옛 토큰으로 로그아웃해도 **어차피 family 를 죽이므로 DB 결과는 탐지 여부와 무관하게 같다.** 남는 질문은 하나다 — **"옛 토큰으로 온 로그아웃을 탈취 경보(`warn`)로 기록할 것인가."**
+
+#### 결정 — 2번: CSRF 잔여 위험 수용 + 로그아웃 `permitAll` (2026-09-22, 사용자 결정)
+
+**공격의 모양.** 악성 페이지가 `POST /api/auth/logout` 을 유발한다. 로그아웃은 쿠키만으로 대상을 찾으므로 **쿠키가 실리면 성공한다.** 응답을 읽을 필요가 없어 CORS 는 방어가 아니다 — CORS 는 응답 읽기를 막을 뿐 요청 전송을 막지 않는다. refresh 때의 근거 3번("새 Access 는 body 로 나가 못 읽는다")이 로그아웃에는 성립하지 않는다. 방어는 전적으로 **쿠키가 실리는가**에 달린다.
+
+**`SameSite=Lax` 가 막는 것과 남기는 것** — `SameSite` 는 Origin 이 아니라 **site**(등록 도메인) 기준이다. 포트·서브도메인을 구분하지 않는다.
+
+```
+evil.com (크로스사이트)                 Lax → POST 에 쿠키 안 실림     막힘
+blog.jiralite.com (같은 사이트 다른 Origin)  실림                        뚫림
+localhost:3000 의 다른 앱 (개발 중)         실림 (포트 무시)            뚫림
+```
+
+- 같은 사이트 안에서는 폼 POST 로 충분하다. 폼 POST 는 preflight 가 없어 CORS 허용 목록 밖의 Origin 도 **보낼 수는** 있다
+- Chrome 의 "Lax 도 발급 후 2분간 크로스사이트 POST 허용" 예외는 SameSite 를 **명시하지 않은** 쿠키에만 적용된다. `.sameSite("Lax")` 로 명시했으므로 해당 없다
+
+**남는 위험: 같은 사이트의 다른 Origin 을 공격자가 장악한 경우. 피해 상한은 강제 로그아웃.**
+
+검토한 선택지:
+
+```
+a  잔여 위험 수용 + 근거 기록                                    ← 채택
+b  로그아웃에서 Origin 헤더 확인 (허용 목록이 CORS 빈과 두 벌이 되지 않게 해야 함)
+c  커스텀 헤더 요구 → 폼으로 못 보내고 preflight 가 걸려 CORS 가 막음 (프론트가 헤더를 붙여야 함)
+d  로그아웃에 Access Token 요구 → CSRF 원천 차단이나, 만료 시 로그아웃 불가. 1번 "항상 200" 과 충돌
+e  Spring Security CSRF 토큰 → 위협 크기에 비해 과함
+```
+
+**a 를 택한 이유**
+
+- 같은 사이트의 다른 Origin 을 장악했다면 이미 쿠키 덮어쓰기(cookie tossing) 같은 더 큰 공격이 가능하다. 그 상황에서 강제 로그아웃은 가장 작은 피해다
+- 크로스사이트는 `SameSite=Lax` 가 이미 막는다
+- b·c 는 "같은 사이트를 신뢰할 수 없는 환경"이 실제로 생겼을 때 도입한다. 이유 없이 선행 도입하지 않는다 (CLAUDE.md §7)
+
+**따라오는 결정 — `POST /api/auth/logout` 은 `permitAll`**
+
+`anyRequest().authenticated()` 에 걸리면 Access Token 이 만료된 사용자가 401 을 받고 로그아웃하지 못한다. 쿠키만으로 대상을 찾는다는 1번 결정과 일관되게 연다. **로그아웃은 인증이 필요 없는 엔드포인트가 된다** — 대상 식별 수단이 Access Token 이 아니라 refresh 쿠키이기 때문이다. 메서드까지 지정한다(`/api/auth/**` 를 통째로 열지 않는다는 Authentication 단계 기준 유지).
+
+**구현 시 함께 고칠 것 — `SecurityConfig` CSRF 주석**
+
+- 근거 1번 "쿠키가 실리는 경로가 `Path=/api/auth/refresh` 하나뿐" → `Path=/api/auth` 로 바뀌므로 틀린 문장이 된다. `/login`·`/signup` 은 쿠키를 읽지 않아 표적이 아니라는 점으로 고친다
+- 근거 3번은 refresh 에만 해당함을 명시하고, 로그아웃은 "잔여 위험 수용 (같은 사이트 다른 Origin, 피해 상한 강제 로그아웃)" 으로 추가한다
+- "다시 재판단할 시점: 로그아웃(5단계)" 문장은 재판단 완료로 바꾼다. **재판단했다는 사실을 남기는 것이 요지다** (4단계 기록과 같은 기준)
+
+#### 결정 — 3번: 옛 토큰 로그아웃은 탐지가 아니다, `info` + 사유 구분 (2026-09-22, 사용자 결정)
+
+1·2번으로 DB 결과는 이미 정해졌다 — 탐지하든 안 하든 **family 무효화 + 200.** 남은 질문은 **이 사건을 `warn`(탈취 경보)으로 남길 가치가 있는가** 하나다.
+
+판단 기준은 **신호가 탈취를 얼마나 잘 가리키는가**다. `warn` 은 "사람이 들여다봐야 한다"는 뜻이고, 정상 사용자에게서 자주 나오는 신호에 걸면 경보 피로로 진짜 경보가 묻힌다.
+
+**정상 사용자가 옛 토큰으로 로그아웃하는 경로**
+
+```
+(1) 갱신 직후 로그아웃이 엇갈림
+    탭A refresh → R1 used, R2 발급, 커밋
+    탭B logout  → R1 을 싣고 이미 출발한 요청 도착 → R1 은 used
+
+(2) refresh 응답 유실
+    서버는 R2 로 회전했지만 Set-Cookie 가 닿지 못함 → 클라이언트는 R1 으로 로그아웃
+```
+
+(1)은 1번 결정 ① race 와 순서만 다른 같은 상황이다. 거기서 "family 기준이라 안전하다"고 정리한 정상 상황이 `warn` 을 걸면 탈취 경보로 찍힌다.
+
+**공격자가 옛 토큰으로 로그아웃할 이유는 거의 없다.** 훔친 R1 으로 원하는 것은 새 Access Token 이라 refresh 를 부른다. 로그아웃은 얻는 것 없이 자기가 쥔 family 를 스스로 죽인다.
+
+**같은 "옛 토큰 재사용"이라도 엔드포인트에 따라 신호의 의미가 다르다.**
+
+```
+refresh  옛 토큰으로 새 권한을 얻으려는 시도  → 탈취의 증거
+logout   옛 토큰으로 세션을 끝내려는 시도      → 대부분 정상 경로
+```
+
+검토한 선택지:
+
+```
+a  warn (재사용 탐지와 동일)       모든 재사용을 같은 사건으로 봄. 정상 경로에서 오탐
+b  info + 사유 구분 (used token)   사실은 남기되 경보로 보지 않음        ← 채택
+c  로그 없음                        0행 로그(1번)와 일관성이 깨지고 사후 조사 정보를 잃음
+```
+
+**b 를 택한 이유**
+
+- 경보가 아니라 **사실로 남긴다.** refresh 쪽 탐지 로그와 시간을 맞추면 그 family 에서 무슨 일이 있었는지 재구성할 수 있다
+- 3-3-A 의 `already used` / `already used (race)` 분리, 1번의 "0행은 `info`" 와 같은 기준 — **응답은 하나로, 사유는 로그에서 나눈다**
+- 로그아웃 경로가 `RefreshTokenRevocationService` 를 부를 이유가 완전히 사라진다. 1번의 "서비스 메서드는 재사용하지 않는다"와 맞물린다
+
+**로그아웃 조회가 만나는 다섯 경우** — 모두 **200 + 삭제 쿠키**로 끝나고 로그 사유만 다르다. 사유 문구는 구현 시 정한다.
+
+```
+쿠키 없음        → 무효화할 대상 없음
+해시 불일치      → 무효화할 대상 없음
+living           → family 무효화 (1 행)
+used / revoked   → family 무효화 (보통 0 행, race 면 1 행)
+만료             → family 무효화 (무해)
+```
+
+로그에는 원문 토큰을 남기지 않고 `familyId` 까지만 남긴다 (기존 기준).
+
+#### 5단계 결정 완료 — 구현 시작 가능 (2026-09-22)
+
+```text
+경로 / 쿠키 Path   POST /api/auth/logout + Path=/api/auth       ✅
+1  무효화 단위     family, 0 행이어도 200 (멱등)                 ✅
+2  CSRF            잔여 위험 수용 + logout permitAll             ✅
+3  옛 토큰 로그아웃  탐지 아님, info + 사유 구분                  ✅
+```
+
+구현 중 확인할 것은 각 결정의 "대가 / 확인할 것" 과 "구현 시 함께 고칠 것" 에 적어두었다 — 쿠키 생성 추출(발급·삭제 `Path` 일치), 옛 `Path` 쿠키 수동 삭제, `Path` 변경 후 refresh 회귀, 던지지 않는 조회, `SecurityConfig` CSRF 주석.
+
+### 완료 — 5-1 쿠키 `Path` 를 `/api/auth` 로 (2026-09-22)
+
+`AuthController.addRefreshTokenCookie` 의 `.path("/api/auth/refresh")` → `.path("/api/auth")` 한 줄. 로그아웃 엔드포인트는 아직 없다.
+
+**왜 로그아웃보다 먼저인가.** `Path` 를 바꾸지 않은 채 로그아웃을 만들면 쿠키가 안 실려도 "무효화할 대상 없음" 으로 200 이 나온다(1번 멱등 결정). **쿠키 누락이 겉보기 성공으로 숨는 조합**이라 쿠키 경로를 먼저 따로 검증했다. 2단계를 3단계보다 먼저 끝낸 것과 같은 기준.
+
+쿠키 생성 추출은 하지 않았다. 사용처가 둘(발급·삭제)이 되는 5-2 가 추출할 자리다 (1521줄 기준).
+
+**검증 (사용자 확인)** — 옛 쿠키(`Path=/api/auth/refresh`) 수동 삭제 → 로그인 → `POST /api/auth/refresh` **200.**
+
+#### 짚은 것 — 옛 쿠키를 안 지우면 4단계 탐지가 사용자를 튕긴다
+
+쿠키의 정체성은 **이름 + `Domain` + `Path`** 다. 새 `Path` 로 발급해도 옛 쿠키를 덮지 않고 공존한다.
+
+```
+재로그인        새 쿠키(Path=/api/auth) 추가 → 옛 쿠키와 공존
+1회차 refresh  둘 다 실림. 더 긴 Path(옛 쿠키)가 앞 (RFC 6265 권고, Chrome 동작)
+                @CookieValue 는 첫 값을 읽음 → 옛 family 를 회전
+                응답 Set-Cookie(Path=/api/auth)는 새 쿠키를 덮음. 옛 쿠키는 남고 값은 used
+2회차 refresh  또 옛 쿠키가 앞 → already used → revokeFamily → 401
+```
+
+버그 없이도 두 번째 refresh 에서 튕긴다. 개발 환경이라 수동 삭제로 충분하다.
+
+**운영 중이었다면** — 운영자는 사용자 브라우저의 쿠키를 직접 지울 수 없고(`HttpOnly` 라 프론트 JS 도 불가) **서버 응답 헤더로만** 정리할 수 있다.
+
+- DB 에서 옛 토큰을 전부 revoke 해도 해결되지 않는다. 죽은 옛 쿠키가 계속 앞에 실려 401 이 된다 — **원인이 서버 상태가 아니라 클라이언트의 쿠키 중복**이기 때문이다
+- 옛 쿠키 삭제 헤더(`Path=/api/auth/refresh; Max-Age=0`)를 로그인·refresh 응답에 함께 보내고 만료 기간(14일) 이상 유지 후 제거
+- 쿠키 이름 변경(`refreshToken_v2`) — 옛 쿠키는 읽히지 않고 만료로 사라진다. 대가는 전원 1회 재로그인. 실무에서는 이름 변경 + 옛 쿠키 삭제를 함께 쓰는 경우가 많다
+- `Clear-Site-Data: "cookies"` 는 모든 쿠키를 지우는 비상 수단
+- **쿠키의 식별 속성(이름·`Path`·`Domain`) 변경은 배포 한 번으로 끝나지 않는다.** DB 스키마 변경처럼 전환 기간과 정리 단계가 필요하다. 이번에는 도입하지 않는다
+
+#### 부수 효과 (미검증) — PowerShell 에서 쿠키가 버려지던 문제
+
+.NET `CookieContainer`(`Invoke-RestMethod`)는 요청 경로가 `Path` 로 시작하지 않는 쿠키를 버린다. 전에는 `/api/auth/login` 응답의 `Path=/api/auth/refresh` 가 버려졌으나, 이제 `/api/auth` 는 `/api/auth/login` 의 접두사라 받아들여질 것이다. **직접 확인하지는 않았다.**
+
+#### 정리 — Swagger 설명 (5-1)
+
+로그인·refresh 설명의 `Path=/api/auth/refresh` 를 `Path=/api/auth` 로 고치고, refresh 설명에 "일반 API(`/api/projects` 등)에는 실리지 않는다"를 넣었다. 위 .NET 주의 문단은 걷어냈다.
+
+#### 남은 것
+
+- `SecurityConfig.java` CSRF 주석 근거 1번("쿠키가 실리는 경로가 `Path=/api/auth/refresh` 하나뿐")이 이제 틀린 문장이다 — 2번 결정의 "구현 시 함께 고칠 것". 5-2 에서 `permitAll` 추가와 함께 고친다
+- 다음: **5-2 로그아웃 엔드포인트**
+
+### 완료 — 5-2 로그아웃 엔드포인트 (2026-09-22)
+
+```text
+5-2-A  엔드포인트 뼈대: 쿠키 수신 확인 + 삭제 쿠키 + permitAll (DB 는 건드리지 않음)   ✅ 완료
+5-2-B  DB 무효화: 예외 없는 조회 + revokeFamily + 사유별 로그                           ✅ 완료
+```
+
+**나눈 이유.** 로그아웃은 무슨 일이 있어도 200 이다(1번 멱등 결정). 쿠키 미수신 / `permitAll` 누락 / 삭제 쿠키 `Path` 오류가 전부 겉보기 성공이 된다. DB 무효화까지 한 번에 붙이면 "행이 안 죽었다"는 증상 하나에 원인 후보(쿠키가 안 왔다 / 조회가 틀렸다 / SQL 이 틀렸다)가 겹친다. **HTTP·브라우저 쪽을 먼저 닫는다.**
+
+A 가 끝난 상태는 설계에서 피하려던 "브라우저에서만 지워지는 로그아웃"이지만 **의도한 중간 상태**다 — 3-3-A 의 "갱신할 때마다 로그아웃"과 같은 방식. A 의 대조군(DB 행이 아직 살아 있음)이 B 를 하는 이유 그 자체다.
+
+#### 결정 — 쿠키 생성 추출 형태: 컨트롤러 안의 private 빌더 하나 (2026-09-22, 사용자 결정)
+
+**추출의 목적은 쿠키의 식별 속성을 한 곳에서만 정의하는 것이다.** 쿠키에는 삭제 명령이 없다 — 같은 쿠키를 `Max-Age=0` 으로 덮어쓰는 것이 삭제다.
+
+```
+이름 / Domain / Path   필수 일치. 쿠키의 정체성 — 하나라도 다르면 다른 쿠키로 공존한다 (5-1 과 같은 원리)
+Secure                 영향 있음. Secure 가 아닌 응답은 Secure 쿠키를 덮어쓰지 못한다
+                       → 운영에서 Secure 를 켤 때 삭제 쪽만 빠지면 삭제가 조용히 실패한다
+HttpOnly / SameSite    일치 판정에 쓰이지 않지만 맞춰둔다
+```
+
+검토한 선택지:
+
+```
+A  private 메서드 둘(add / expire)이 각자 ResponseCookie 를 만듦
+   → 속성이 두 벌. 추출 이유가 사라진다. 한쪽만 고치면 삭제가 조용히 실패하고 200 이라 드러나지 않는다
+B  컨트롤러 안의 private 빌더 하나 — refreshTokenCookie(String value, Duration maxAge)   ← 채택
+   발급 (rawToken, 만료 기간) / 삭제 ("", Duration.ZERO)
+C  별도 @Component (RefreshTokenCookieFactory)
+   → AuthProperties 가 컨트롤러에서 빠지고 단독 테스트 가능. 그러나 쓰는 클래스는 여전히 AuthController 하나
+```
+
+**B 를 택한 이유**
+
+- 목적(속성을 한 벌로)은 B 로 완전히 달성된다. 기준은 **`ResponseCookie.from(...)` 이 한 번만 등장하는가**다. 호출부에 이름 있는 메서드(`add...` / `expire...`)를 둘지는 취향
+- 1521줄의 "별도 팩토리는 과하다"의 기준은 **쿠키를 만드는 클래스 수**였다. 호출은 늘었지만 클래스는 하나라 판단이 바뀔 이유가 없다 (`ProjectService` 를 interface 로 나누지 않은 것과 같은 기준)
+- **C 로 갈 시점은 다른 클래스가 쿠키를 만들어야 할 때다** (필터 / 예외 핸들러가 삭제 쿠키를 내려야 하는 경우 등). 미리 만들지 않는다
+
+**주의 — 삭제는 반드시 `Duration.ZERO`.** `ResponseCookie` 의 음수 `maxAge` 는 "세션 쿠키(브라우저를 닫을 때까지 유지)"라는 정반대 의미다. 음수를 넣으면 로그아웃했는데 쿠키가 브라우저 종료까지 산다. 5-2-A 확인 항목 "응답에 `Max-Age=0`" 이 이것을 잡는다.
+
+#### 5-2-A 확인할 것
+
+1. 로그인 후 `POST /api/auth/logout` → 200, 서버 로그에 쿠키 수신됨
+2. 응답 `Set-Cookie` 에 `Path=/api/auth; Max-Age=0`
+3. 브라우저 Application > Cookies 에서 `refreshToken` 사라짐
+4. 로그아웃 후 `POST /api/auth/refresh` → 401 (`cookie missing`) — 쿠키가 사라졌다는 서버 측 증거
+5. **대조군** — DB 에서 그 family 의 행이 아직 살아 있음 (`used_at` / `revoked_at` NULL). A 의 한계이자 B 의 이유
+
+#### 결정 — 로그아웃 응답은 `ApiResponse<Void>` + 200 (2026-09-22, 사용자 결정)
+
+`ApiResponse.success(null)` → `{"success": true, "data": null, "error": null}`. Project / Task 의 insert·update·delete 와 같은 형태이며 새 규칙이 아니다.
+
+- 돌려줄 데이터가 없다. 1번 결정으로 무효화 결과(0 행 / 1 행)는 응답에서 드러내지 않는다
+- **204 가 아닌 이유** — 204 는 body 를 가질 수 없어 `ApiResponse` 봉투가 사라진다. 기존 delete 들도 200 + 봉투다. 모든 컨트롤러가 `ApiResponse` 를 반환한다는 기준을 유지한다
+
+#### 5-2-A 구현 — 세 단계 (2026-09-22)
+
+```text
+1  쿠키 빌더 추출 (동작 변화 없음)          ✅
+2  POST /logout 핸들러 (삭제 쿠키)          ✅
+3  SecurityConfig permitAll + CSRF 주석    ✅
+```
+
+1단계를 따로 둔 이유: 동작을 바꾸지 않는 리팩터링을 먼저 닫아야 로그아웃을 붙인 뒤 쿠키가 이상할 때 원인이 추출인지 로그아웃인지 갈린다.
+
+**리뷰에서 걸린 것 — 모두 "200 인데 틀린" 종류였다**
+
+```text
+1단계  빌더를 추가만 하고 기존 체인을 그대로 둠 → ResponseCookie.from 두 벌
+       검증이 새 코드를 한 줄도 타지 않아 "통과해도 증거가 아닌" 상태 (3-2 의 교훈과 같다)
+1단계  private 빌더 파라미터에 @CookieValue → 해석 주체가 없는 애노테이션. 들어오는 값/나가는 값을 혼동시킨다
+1단계  발급 쪽에 Duration.ofDays(0) → 로그인 즉시 쿠키 삭제. 회전 응답이 기존 쿠키까지 지운다
+2단계  삭제 쿠키를 만들고 addHeader 하지 않음 → 200 + 쿠키 남음
+2단계  required=false 인데 refreshToken.isEmpty() → 쿠키 없으면 NPE 500
+2단계  getHeader(refreshToken) → 응답 헤더를 "토큰 값" 이름으로 조회. 삭제 쿠키 미전송
+2단계  발급 쿠키(요청 토큰 + 14일)를 붙임 → 로그아웃이 쿠키 수명을 연장
+3단계  permitAll 에 메서드 미지정 → 뒤이어 POST /api/auth/** 한 줄로 합침
+       → 기록된 결정("/api/auth/** 를 통째로 열지 않는다")과 충돌. POST /api/auth/xyz 가 401 이 아니라 404 로 확인됨
+       → 네 줄(signup / login / refresh / logout, 모두 POST)로 되돌림
+```
+
+2단계의 세 번 반복은 같은 원인이었다 — **"만들기"와 "붙이기"가 떨어져 있어 무엇을 붙이는지 매번 다시 맞춰야 했다.** 발급 쪽이 한 번도 틀리지 않은 것은 `addRefreshTokenCookie` 가 둘을 묶고 있었기 때문이다. 삭제 헬퍼로 묶는 것은 권했으나 채택하지 않았다(두 줄이 발급 쪽과 같은 모양이라 읽기에는 문제없음). 삭제 쿠키를 내려야 하는 곳이 또 생기면 그때 묶는다.
+
+**메서드를 지정해야 하는 이 경로만의 이유** — `SameSite=Lax` 는 GET 최상위 이동에는 쿠키를 싣는다. 누군가 `@GetMapping("/logout")` 을 추가하면 `<a href>` 하나로 CSRF 가 된다. 메서드를 지정해 두면 그 GET 은 401 로 막혀 한 번은 의식하게 된다. 2번 결정의 "크로스사이트는 Lax 가 막는다"는 **POST 라서** 성립하는 근거다.
+
+**`SecurityConfig` CSRF 주석 갱신** (2번 결정의 "구현 시 함께 고칠 것") — 근거 1번을 `Path=/api/auth` 기준으로, 근거 2번에 "Lax 는 GET 최상위 이동에는 싣는다 → 쿠키를 읽는 핸들러는 POST 만"을 추가, 근거 3번을 refresh 전용으로 한정하고 logout 을 4번(잔여 위험 수용)으로 분리, "다시 재판단할 시점" 문장을 재판단 날짜로 대체.
+
+#### 검증 기록 — 5-2-A (2026-09-22 14:08, curl)
+
+```text
+로그인                          200  Path=/api/auth; Max-Age=1209600
+refresh (회귀)                  200
+쿠키로 로그아웃                  200  Set-Cookie: refreshToken=; Path=/api/auth; Max-Age=0
+로그아웃 뒤 쿠키 파일            refreshToken 0 개
+로그아웃 뒤 refresh              401  cookie missing
+쿠키 없이 로그아웃               200  (required=false 검증)
+Bearer garbage 로 로그아웃       200  (JWT 필터가 컨텍스트만 비우고 통과 — 985줄 결정이 값을 낸 자리)
+GET /api/auth/logout             401  (POST 만 열림)
+POST /api/auth/xyz               401  (한 줄 설정일 때는 404)
+DB 대조군                        로그아웃 뒤에도 family 행 living — A 의 의도한 한계
+```
+
+#### 5-2-B 구현 (2026-09-22)
+
+```text
+1  RefreshTokenService.revoke(rawToken) — 예외 없는 조회 + revokeFamily + 사유 로그   ✅
+2  UserService.logout 위임 + 컨트롤러 연결 (무효화 → 삭제 쿠키 순)                  ✅
+```
+
+**1단계 — `revoke`**
+
+- 조회는 `findLiving` 과 공유(`findByTokenHash`)하되 **판단은 따로** 둔다. `findLiving` 은 다섯 실패에서 던지고 `used` 에서 탐지까지 돌리지만, 로그아웃은 다섯 모두 정상 경로다
+- **guard clause** — "없으면 기록하고 `return`" 을 위에서부터 쌓는다. 각 guard 를 지날 때마다 보장(rawToken 비-null → 행 비-null)이 누적되어 아래쪽은 null 을 걱정하지 않는다. `findLiving` 과 같은 구조이며 차이는 `throw` 대신 `return` 한 단어 — **실패를 예외로 보는가 정상 경로로 보는가가 코드에서 이 한 단어로 나타난다**
+- 무효화는 **`refreshTokenMapper.revokeFamily` 직접 호출** (탐지용 `RefreshTokenRevocationService` 는 쓰지 않음 — warn 경보). `familyId` 는 새로 만들지 않고 조회한 행에서 꺼낸다. `UUID.randomUUID()` 를 쓰면 0 행 + 200 + 로그 success 로 완전히 숨는다
+- 사유는 `findLiving` 과 같은 순서(revoked → used → expired → living)로 문자열 하나를 고르는 체인. 무효화 호출은 체인 밖에 한 번. 행 상태는 SELECT 시점 값이라 무효화 전후 어디서 판단해도 같다
+- 로그 한 줄: `logout: reason={}, familyId={}, revoked={}` — **사유 + 연결 키(familyId, refresh 탐지 로그와 대조) + 행 수("living 인데 0 행" 같은 숨는 버그를 잡는 유일한 수단)**
+- **`@Transactional` 없음** — 쓰기가 UPDATE 하나라 원자적이다. SELECT ~ UPDATE 사이에 다른 탭 refresh 가 끼어도 family 기준이라 끼어든 새 토큰까지 죽는다. 경계 필요 여부는 "쓰기가 몇 개인가, 중간 상태가 문제인가"로 판단한다
+
+리뷰에서 걸린 것: rawToken null → `hash` 안의 `getBytes` NPE / 행 null → `getFamilyId` NPE (둘 다 500 + 무효화를 먼저 부르면 삭제 쿠키도 안 나감) / `revokeFamily` 반환값을 버리고 `success` 로그 (0 행에도 success) / 사유·familyId 누락 / 문구에 `logout:` 접두사 없음.
+
+**2단계 — 연결 (세 결정)**
+
+- **`UserService.logout` 을 거친다** — login / reissue 와 같은 경로. `AuthController` 의 협력자는 `UserService` 하나로 유지. 위임 메서드는 감싸는 쪽의 트랜잭션 설정을 물려받는다는 점 확인(`UserService` 에 클래스 수준 `readOnly` 없음)
+- **무효화 → 삭제 쿠키 순서.** 정상 경로에서는 순서 무관(`revoke` 가 던지지 않음). 차이는 DB 장애 시뿐이다 — 예외 전에 붙인 `Set-Cookie` 는 에러 응답에도 실린다(3-3-C 에서 확인). 삭제 먼저면 쿠키는 사라지고 행은 살아 **다시 시도할 수단이 없다.** 무효화 먼저면 500 + 쿠키 유지로 **드러나고 재시도 가능**하다. "쿠키 삭제는 항상"(1번)은 정상 결과(0 행 포함)에 대한 것이고 예외와는 다른 이야기다
+- 5-2-A 의 `present / not present` 컨트롤러 로그와 `@Slf4j` 를 제거 — 검증용 비계였고, 남기면 한 요청에 로그가 두 줄이 된다
+
+#### 검증 기록 — 5-2-B (2026-09-22 15:08, curl)
+
+```text
+[1] 정상 로그아웃                     200  logout: reason=living,  familyId=d8b8…, revoked=1
+[2] 로그아웃 전 복사해 둔 쿠키로 refresh  401  Refresh failed: revoked
+[3] 같은 사본으로 다시 로그아웃         200  logout: reason=revoked, familyId=d8b8…, revoked=0
+[4] 회전 후 옛 R1 으로 로그아웃        200  logout: reason=used,    familyId=1ff1…, revoked=1   (warn 없음)
+[4b] 그 뒤 현재 R2 로 refresh          401  Refresh failed: revoked
+[5] 쿠키 없음 / 엉터리 쿠키            200  logout: not exist cookie / logout: not found
+[6] 회귀 — 옛 R1 으로 refresh          401  refresh token reuse detected: familyId=9b13…, revoked=1
+[7] 로그아웃 5 회                      logout: 로그 정확히 5 줄 (요청당 1 줄)
+
+DB
+  92  d8b8  revoked   ← [1]
+  93  1ff1  used      ← [4] 회전으로 소진된 R1
+  94  1ff1  revoked   ← [4] 옛 R1 로그아웃이 R2 를 죽임
+  95  9b13  used      ← [6] 회전으로 소진된 R1
+  96  9b13  revoked   ← [6] 재사용 탐지가 R2 를 죽임
+```
+
+- **[2] 가 5-2-A 와의 차이다.** A 에서는 복사해 둔 쿠키가 살아 있었다. 이제 탈취된 사본까지 막힌다
+- **[4] 와 [6] 이 3번 결정의 짝이다.** 같은 옛 토큰이 logout 에서는 `reason=used`(사실), refresh 에서는 `reuse detected`(경보). DB 결과(94, 96)는 같다 — "차이는 로그뿐"이 그대로 나왔다
+- **[4] 의 `revoked=1` 은 1번 결정 ①의 증거다.** id 기준이었다면 R1 은 이미 used 라 0 행이고 R2 가 살아남았다
+- **[3] 의 `revoked=0` + 200 이 멱등성이다.** 행 수 로그가 "아무것도 안 죽였다"를 드러낸다
+
+#### 정리 — Swagger 설명 (5단계)
+
+로그아웃 `@Operation` 을 새로 썼다 — family 단위 무효화 + 쿠키 삭제, 쿠키만 보는 permitAll(만료·엉터리 Access Token 도 거절하지 않음), 항상 200(멱등, 사유는 서버 로그에만), 옛 토큰 로그아웃은 탐지 아님, DB 장애 시 500 + 쿠키 유지(재시도 가능), 이미 발급된 Access Token 은 최대 30분 유효(프론트가 메모리에서 버려야 함). refresh 는 `summary` 에서 단계 번호를 빼고 "로그아웃 부재(5단계)" 문단을 "로그아웃 후 복사해 둔 쿠키도 401" 로 바꿨다. `@Tag` 설명에 토큰 갱신 / 로그아웃을 추가했다.
+
+### 완료 — 5단계 로그아웃 / Refresh Token 항목 (2026-09-22)
+
+```text
+1  V4 테이블 + 발급 (로그인 시 쿠키)          ✅
+2  쿠키가 브라우저에 붙는 것 확인              ✅
+3  회전 (/api/auth/refresh)                  ✅
+4  재사용 탐지 (family 일괄 무효화)           ✅
+5  로그아웃 (무효화 + 쿠키 삭제)              ✅  5-1 Path / 5-2-A 뼈대 / 5-2-B DB 무효화
+```
+
+**`Refresh Token (HttpOnly Cookie) + 로그아웃` 항목이 완료됐다.** 설계에서 범위 밖으로 둔 것은 그대로 남는다 — 만료 행 정리 스케줄러(TODO), 프론트의 동시 갱신 묶기(Part B), 부분 유니크 인덱스로 "family 당 living 하나" 불변식을 DB 가 강제하는 것(도입하지 않음).
+
+Phase 2 는 끝나지 않았다. 다음 항목은 `[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사` 다.
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 
@@ -1547,6 +3201,10 @@ Phase 1의 예외 처리 대상 중 Unauthorized / Forbidden은 Phase 2에서, C
     `InvalidCredentialsException`은 `super(loginId)`로 바꿔 해결했지만, 이 두 예외는 `e.getMessage()`가 **응답 body에도** 쓰이므로 같은 방법을 쓸 수 없다(`{"message": "999999"}`가 되어 버린다). 핸들러 쪽 로그 문구를 바꾸는 것이 맞다. 로그만 지저분한 문제라 급하지 않다.
 
 - **프로젝트 삭제가 500을 낼 수 있다.** `tasks.project_id`에 `ON DELETE`가 지정돼 있지 않아, 소속 Task가 있는 프로젝트를 삭제하면 FK 제약 위반이 난다. `DataIntegrityViolationException` 핸들러가 없어 catch-all로 떨어져 500이 된다. 사용자 입력이 만든 예상 가능한 실패가 서버 오류로 나가는 셈이다. 아래 "해소된 항목"의 TOCTOU와 같은 계열이며, Conflict 매핑을 설계할 때 함께 다룬다.
+
+- **`@ExceptionHandler(Exception.class)` 가 Spring 의 4xx 성 예외를 전부 500 으로 만든다.** catch-all 이 있는 구조에서는 프레임워크가 던지는 클라이언트 오류를 하나씩 명시적으로 받지 않으면 서버 오류로 나간다. `MethodArgumentNotValidException` / `HttpMessageNotReadableException` / `HttpRequestMethodNotSupportedException` 을 그때그때 추가해온 것이 그 목록이고, `MissingRequestCookieException` 도 3-1 검증에서 같은 방식으로 발견됐다(위 "완료 — Refresh Token 3-1" 참조). 아직 안 걸린 것이 남아 있다 — `MissingServletRequestParameterException`, `MethodArgumentTypeMismatchException`(`/api/projects/abc` 같은 요청) 등. 하나씩 붙일지 `ResponseEntityExceptionHandler` 상속으로 한 번에 덮을지 판단이 필요하다. 위 "프로젝트 삭제가 500을 낼 수 있다"와 같은 계열이다.
+
+- **시각 컬럼이 `TIMESTAMP`(타임존 없음)라 저장값이 절대 시각을 갖지 않는다.** 값의 의미가 "쓸 때의 세션 타임존"에 의존하고 그 정보는 어디에도 남지 않는다. 현재 앱이 쓴 값은 KST 이고 `psql`(UTC)에서 보면 9시간 다르다. 그래서 만료 판정을 SQL `NOW()` 로 묶어 우회하고 있으나(위 "확정 — 만료 판정의 위치" 참조), **우회일 뿐 해소가 아니다.** 배포 타임존이 바뀌면 기존 행의 해석이 통째로 어긋나고, 증상이 예외가 아니라 조용히 틀린 값이라 발견이 늦다. 근본 해법은 `TIMESTAMPTZ` 로의 전환이지만 `users` / `projects` / `tasks` 의 시각 컬럼과 기준이 갈라지므로 **세 테이블을 같은 기준으로** 가야 한다. UUID PK 를 `users` 만 바꾸지 않기로 한 것과 같은 자리다.
 
 - `@AssertTrue` 교차 검증의 오류 `field`가 메서드명에서 유래한 `endDateAfterStartDate`로 나간다. 실제 입력 필드명(`endDate`)과 달라 화면에서 입력창을 특정할 수 없다. UX 단계(Part B / Phase F5)에서 프론트 매핑을 두거나 클래스 레벨 커스텀 제약으로 `field`를 직접 지정해야 한다.
 

@@ -69,27 +69,34 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useProjectStore } from '@/stores/project'
 import { useTaskStore } from '@/stores/task'
 
 const projectStore = useProjectStore()
 const taskStore = useTaskStore()
 
-const totalProjects = computed(() => projectStore.projects.length)
+// 다른 화면을 먼저 거치지 않아도 숫자가 맞도록 직접 불러온다
+onMounted(() => Promise.all([projectStore.fetchProjects(), taskStore.fetchTasks()]))
 
-const totalTasks = computed(() => taskStore.tasks.length)
+// 전체 개수는 서버의 totalElements — 목록은 첫 페이지(최대 100개)만 받아오므로 length 로 세면 100 에서 멈춘다
+const totalProjects = computed(() => projectStore.totalElements)
 
+const totalTasks = computed(() => taskStore.totalElements)
+
+// 완료율은 불러온 Task(최근 최대 100개) 기준이다
 const completionRate = computed(() => {
-  if (totalTasks.value === 0) return 0
+  if (taskStore.tasks.length === 0) return 0
   const doneCount = taskStore.tasks.filter((t) => t.status === 'DONE').length
-  return Math.round((doneCount / totalTasks.value) * 100)
+  return Math.round((doneCount / taskStore.tasks.length) * 100)
 })
 
 const doingTasks = computed(() => taskStore.tasks.filter((t) => t.status === 'DOING'))
 
+// 마감일이 없거나 이미 끝난 Task 는 "마감 예정" 이 아니다
 const upcomingTasks = computed(() =>
-  [...taskStore.tasks]
+  taskStore.tasks
+    .filter((t) => t.dueDate && t.status !== 'DONE')
     .sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime())
     .slice(0, 3),
 )

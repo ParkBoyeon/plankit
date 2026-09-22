@@ -33,6 +33,14 @@
         WHERE ID = #{id}
     </select>
 
+    <!-- 내 정보(/api/users/me)용. findById 는 JWT 필터가 매 요청 부르므로 ID, ROLE 만 조회하도록 좁혀 두고 넓히지 않는다.
+         비밀번호 해시는 조회하지 않는다 -->
+    <select id="findProfileById" resultType="User">
+        SELECT ID, LOGIN_ID, EMAIL, NAME, ROLE, CREATED_AT
+        FROM USERS
+        WHERE ID = #{id}
+    </select>
+
     <select id="findAll" resultType="User">
         SELECT ID, LOGIN_ID, EMAIL, NAME, ROLE, CREATED_AT
         FROM USERS

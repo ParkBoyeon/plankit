@@ -14,63 +14,52 @@ Jira의 핵심 기능을 개인 개발자 관점으로 축소하여 구현한다
 - Tailwind CSS
 
 **Backend**
-- Spring Boot
+- Spring Boot 3.5
+- Spring Security + JWT (Access Token) / HttpOnly 쿠키 Refresh Token
 - MyBatis
 - PostgreSQL
+- Flyway
 - Gradle
+- JUnit 5 + Testcontainers (Integration Test)
 
 ## 주요 기능
 
-- 프로젝트 관리 (생성 / 수정 / 삭제)
-- Task 관리 (Kanban Board)
-- 진행 상태 관리
+- 회원가입 / 로그인 / 로그아웃 (Access Token + Refresh Token 회전, 재사용 탐지)
+- 권한 — USER / ADMIN, 프로젝트 소유자 / 멤버
+- 프로젝트 관리 (생성 / 수정 / 삭제, 멤버 초대 / 제거)
+- Task 관리 (Kanban Board, 상태 이동, 담당자 지정)
+- Task 검색 — 키워드 / 필터(상태, 우선순위, 프로젝트, 담당자, 마감일, 생성일) / 정렬 / 페이지
 - 일정 관리 (Calendar)
 - Dashboard (진행률 통계)
+- 관리자 — 사용자 목록
 
 ## 메뉴 구조
 
 ```
 Jira Lite
+├── (로그인 / 회원가입)
 ├── Dashboard
 ├── Projects
-├── Kanban Board
+├── Kanban
+├── Task 검색
 ├── Calendar
-└── Settings
+└── 사용자 (관리자) — ADMIN 만
 ```
 
 ## 개발 진행 현황
 
-### 초기 구축 (완료)
-
-- [x] 기본 구조 (Layout, Router, Sidebar)
-- [x] Project CRUD
-- [x] Task CRUD, Kanban Board
-- [x] Dashboard, Calendar
-- [x] Spring Boot 프로젝트 뼈대, PostgreSQL 연동
-- [x] Frontend ↔ Backend API 연결
-
-### 이후 로드맵
-
-기능을 먼저 늘리지 않고 Backend 기반부터 다진다. 뒤에 추가될 API가 DTO / Validation / 인증 위에서 처음부터 만들어지도록 하기 위해서다.
+전체 계획은 `dev-docs/PROJECT_ROADMAP.md`, 현재 진행 상태는 `dev-docs/CURRENT_PHASE.md`가 기준이다. 아래는 요약이며, 둘이 다르면 `CURRENT_PHASE.md`를 따른다.
 
 Jira Lite는 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**)를 먼저 끝내고 다음 프로젝트로 넘어간 뒤, 전체 프로젝트를 마친 후 돌아와 나머지를 마무리한다(**Part B**).
 
-상세 내용은 외부 문서에 있다. 전체 계획은 `PROJECT_ROADMAP.md`, 현재 진행 상태는 `CURRENT_PHASE.md`가 기준이다.
-
 #### Part A — 지금 완료할 핵심 Backend 범위
 
-- [ ] **Phase 1 - Backend 기반** ← 진행 중
-  - [x] DTO 도입 (Request / Response 분리)
-  - [x] Validation (`@Valid`, 필수값 / 길이 / 잘못된 상태값·날짜)
-  - [x] `@RestControllerAdvice` 전역 예외 처리
-  - [x] API 응답 형식 통일 (`{ success, data, error }`)
-  - [ ] Structured Logging / Request ID
-  - [ ] Phase 1-A - Persistence 전략 (MyBatis 중심, JPA는 이후 비교 구현)
-  - [ ] Phase 1-B - Flyway Migration 전환 (`schema.sql` 대체)
-- [ ] Phase 2 - 인증 / 인가 (Spring Security, JWT, Role, Ownership)
-- [ ] Phase 3 - Task 핵심 CRUD / 검색 / 필터 / 정렬
-- [ ] Phase 4 - Pagination / Integration Test (Testcontainers) / Docker
-- [ ] Phase 5 - CI/CD (GitLab CI/CD)
+- [x] 초기 구축 — Layout / Router / Sidebar, Project · Task CRUD, Kanban, Dashboard, Calendar, Spring Boot + PostgreSQL
+- [x] Phase 1 - Backend 기반 (DTO / Validation / 전역 예외 처리 / 응답 형식 / Request ID / Flyway)
+- [x] Phase 2 - 인증 / 인가 (Spring Security, JWT, Refresh Token, Role, Ownership)
+- [x] Phase 3 - Task 핵심 CRUD / 멤버십 / 검색 / 필터 / 정렬
+- [ ] **Phase 4 - Pagination / Integration Test (Testcontainers) / Docker** ← 진행 중 (Docker 남음)
+- [ ] Phase 5 - CI/CD (Jenkins / Kubernetes / Argo CD)
 
 #### Part B — 전체 프로젝트 완료 후 Jira Lite 마무리
 
@@ -87,7 +76,7 @@ Jira Lite는 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**
 ```bash
 cd frontend
 npm install
-npm run dev
+npm run dev               # http://localhost:5173
 ```
 
 **Backend**
@@ -95,41 +84,58 @@ npm run dev
 ```bash
 cd backend
 docker compose up -d      # PostgreSQL 실행 (localhost:5434)
-./gradlew bootRun          # Spring Boot 실행 (localhost:8092)
+./gradlew bootRun          # Spring Boot 실행 (localhost:8092), Flyway 가 migration 을 적용한다
+./gradlew test             # Integration Test — Docker 필요(Testcontainers 가 테스트용 PostgreSQL 을 띄운다)
 ```
+
+API 문서(Swagger UI): http://localhost:8092/swagger-ui.html
 
 ## 프로젝트 구조
 
 ```
 jira-lite/
+├── dev-docs/
+│   ├── PROJECT_ROADMAP.md     # 전체 계획
+│   └── CURRENT_PHASE.md       # 현재 진행 상태, 설계 결정 기록
 ├── frontend/                  # Vue 3 프로젝트
 │   └── src/
 │       ├── components/
 │       │   └── Sidebar.vue
 │       ├── views/
+│       │   ├── Login.vue
 │       │   ├── Dashboard.vue
 │       │   ├── Projects.vue
 │       │   ├── TaskBoard.vue
+│       │   ├── TaskSearch.vue
 │       │   ├── Calendar.vue
-│       │   └── Settings.vue
+│       │   └── AdminUsers.vue
 │       ├── stores/
+│       │   ├── auth.ts
 │       │   ├── project.ts
 │       │   └── task.ts
+│       ├── lib/
+│       │   └── api.ts         # axios client, 토큰 / refresh 처리
 │       └── router/
 │           └── index.ts
 └── backend/                   # Spring Boot 프로젝트
-    ├── docker-compose.yml     # PostgreSQL 컨테이너
-    └── src/main/
-        ├── java/com/jiralite/backend/
-        │   ├── controller/    # REST API
-        │   ├── service/       # 비즈니스 로직, DTO ↔ Domain 변환
-        │   ├── mapper/        # MyBatis Mapper 인터페이스
-        │   ├── domain/        # DB Row 매핑 객체, Enum
-        │   ├── dto/           # Request / Response DTO
-        │   ├── exception/     # 도메인 예외, 전역 예외 처리
-        │   └── config/        # CORS 등
-        └── resources/
-            ├── application.yaml
-            ├── schema.sql     # Phase 1-B에서 Flyway로 전환 예정
-            └── mapper/        # MyBatis SQL XML
+    ├── docker-compose.yml     # 개발용 PostgreSQL 컨테이너
+    └── src/
+        ├── main/
+        │   ├── java/com/jiralite/backend/
+        │   │   ├── controller/    # REST API
+        │   │   ├── service/       # 비즈니스 로직, 접근 규칙, DTO ↔ Domain 변환
+        │   │   ├── mapper/        # MyBatis Mapper 인터페이스
+        │   │   ├── domain/        # DB Row 매핑 객체, Enum
+        │   │   ├── dto/           # Request / Response DTO
+        │   │   ├── exception/     # 도메인 예외, 전역 예외 처리
+        │   │   ├── security/      # JWT, 인증 필터, Refresh Token
+        │   │   ├── filter/        # Request ID
+        │   │   ├── typehandler/   # MyBatis 타입 핸들러
+        │   │   └── config/        # Security / CORS, OpenAPI, 설정 값
+        │   └── resources/
+        │       ├── application.yaml
+        │       ├── db/migration/  # Flyway V1 ~ V7
+        │       └── mapper/        # MyBatis SQL XML
+        └── test/java/com/jiralite/backend/
+            └── integration/       # Testcontainers 기반 Integration Test
 ```

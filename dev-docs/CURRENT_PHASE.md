@@ -22,21 +22,326 @@ Jira Lite
 Part A — 핵심 Backend
 
 현재 Phase:
-Phase 2 — 인증 / 인가
+Phase 4 — Pagination / Test / Docker
 
 이전 Phase:
+Phase 3 — Task 핵심 CRUD / Search / Filter / Sort (완료, 2026-09-22 전환)
+Phase 2 — 인증 / 인가 (완료, 2026-09-22 전환)
 Phase 1 — Backend 기반 (완료, 2026-08-14 전환)
 ```
 
+**2026-09-22 Phase 3 → Phase 4 전환 (사용자 승인).** 분담 — Pagination / Integration Test 는 Claude Code 가 구현, Docker 는 사용자.
+
 ## 현재 목표
 
-> 인증되지 않은 요청과 권한 없는 요청을 구분해서 차단할 수 있다.
+> 목록 API 의 최종 모양(Pagination)을 확정하고, 지금까지 수동으로 검증한 인증 / 인가 / Ownership / 검색 / Transaction 을 Testcontainers 기반 Integration Test 로 고정하며, 전체 환경을 Docker Compose 한 번으로 띄운다.
 
-스키마가 아직 작을 때(`projects` / `tasks` 두 개) User와 권한 구조를 먼저 도입한다. (`PROJECT_ROADMAP.md` §4-A Phase 2 / Phase 2-A)
+(`PROJECT_ROADMAP.md` §4-A Phase 4)
 
 ## 남은 작업
 
-Phase 2 범위. 순서는 로드맵 §4-A Phase 2의 구현 순서를 따른다.
+```text
+1. Pagination — GET /api/projects, GET /api/tasks          ✅  (Claude Code, 2026-09-22)
+  ↓
+2. Integration Test (Testcontainers)                        ✅  (Claude Code, 2026-09-22) — 50개로 시작, 현재 54개 통과
+  ↓
+3. Docker — Frontend / Backend / PostgreSQL 한 번에 실행     ⏳  (사용자)
+```
+
+추가 작업 — 프론트 인증 / 미적용 기능 화면 (2026-09-22, 사용자 요청, Claude Code 구현) ✅ — 아래 "프론트 — 로그인과 백엔드 기능 화면" 참조.
+
+## Phase 4 기록
+
+### 프론트 — 로그인과 백엔드 기능 화면 (2026-09-22)
+
+**발견한 문제.** Docker 전에 화면으로 기능을 검증하려 하자, 프론트에 로그인 화면도 `Authorization` 헤더도 없어 **Phase 2 이후 모든 화면이 401 로 실패하고 있었다.** 화면은 Phase 1(인증 없음) 그대로였다. 사용자 요청으로 로그인 화면과, 백엔드에 있지만 화면에 없던 기능을 Claude Code 가 구현했다(Frontend 는 CLAUDE.md 상 Claude 가 구현해도 되는 영역).
+
+범위 — 로드맵 Part A 의 "Backend 를 검증할 수 있는 최소한의 화면". Kanban DnD / Dashboard 고도화 등 Part B 기능은 넣지 않았다. **예외: refresh 자동 갱신** — 설계에서 "프론트의 동시 갱신 문제는 Part B" 로 미뤄둔 항목이지만, 백엔드에 이미 있는 기능을 화면에 붙이라는 요청 범위에 포함해 구현했다.
+
+**백엔드 추가 — `GET /api/users/me` (사용자 결정)**
+
+Access Token 에는 id 만 있고 role 은 매 요청 DB 에서 읽으므로(Phase 2 결정), 화면이 아이디 / 이름 / ADMIN 여부를 알 방법이 없었다. 로그인 설계에서 "내 정보 API 는 필요해지는 시점에 추가한다" 고 미뤄둔 것이 이 시점이다. 토큰에 role 을 넣는 대신 조회 API 를 두어 "토큰 무효화 문제를 만들지 않는다" 는 기존 결정을 유지했다.
+
+- **`UserMapper.findById` 를 넓히지 않고 `findProfileById` 를 따로 뒀다.** 통합 테스트가 `/me` 의 `loginId` 가 null 인 것을 잡았다 — `findById` 는 JWT 필터가 매 요청 부르는 쿼리라 `ID, ROLE` 만 조회하도록 좁혀져 있었다. 넓히면 모든 요청의 비용이 는다
+- 통합 테스트 1개 추가 (51개): 내 정보 / 비밀번호 미포함 / 승격이 재로그인 없이 반영 / 토큰 없음 401
+
+**프론트 설계**
+
+- **Access Token 은 메모리에만** (`lib/api.ts`) — 설계의 "응답 body → 프론트 메모리" 를 따른다. localStorage 에 두지 않는다(XSS 로 읽힌다). 새로고침하면 사라지므로 **앱 시작 시 refresh 쿠키로 세션을 복구**한다(`auth.bootstrap`, 라우터 가드 첫 이동)
+- **`withCredentials: true`** — 5173 → 8092 는 Origin 이 달라 켜지 않으면 refresh 쿠키가 저장도 전송도 안 된다
+- **401 → refresh → 한 번 재시도, refresh 는 single-flight.** 동시에 401 을 받은 요청들이 각자 refresh 하면 회전 때문에 두 번째 호출이 소진된 토큰을 내밀어 **재사용 탐지가 발동하고 로그인이 끊긴다.** 진행 중인 refresh 가 있으면 그 결과를 함께 기다린다. 한계: 탭 사이에는 묶이지 않는다
+- **`/auth/*` 의 401 은 재시도하지 않는다** — 로그인 401 은 비밀번호 오류이지 토큰 만료가 아니다. 제외하지 않으면 틀린 비밀번호로 로그인할 때 남아 있던 쿠키로 갱신을 시도한다
+- refresh 까지 실패하면 store 를 비우고 `/login?expired=1` 로. 로그아웃 시에도 다른 사용자의 데이터가 남지 않게 store 를 비운다
+- 라우터 가드 / 메뉴 숨김 / 버튼 숨김은 UX 장치다. 권한 판단은 서버가 매 요청 다시 한다
+- 로그인 후 redirect 는 앱 내부 경로(`/` 시작, `//` 제외)만 허용 — 외부 주소로 튕기는 open redirect 방지
+
+**화면**
+
+```text
+로그인 / 회원가입 (/login)      사이드바 없음, 검증 실패는 필드별 문구, 세션 만료 안내
+사이드바                        이름 / 아이디 / ADMIN 배지, 로그아웃, 관리자 메뉴(ADMIN 만). Settings 링크 제거(route 주석 상태)
+Projects                        소유 / 참여 배지, 수정·삭제는 소유자·ADMIN 만, 멤버 모달(목록 / 아이디로 추가 / 제거), 오류 표시
+Kanban                          담당자 지정(선택 프로젝트의 참여자만), 카드에 담당자, 프로젝트도 함께 로드("알 수 없음" 버그 수정),
+                                프로젝트가 없으면 추가 버튼 비활성, 상태 이동은 PATCH
+Task 검색 (/tasks/search, 신규)  keyword / 필터 6종 / 정렬 4종 / 방향 / 페이지 크기 / 이전·다음 / 전체 건수
+사용자 (관리자) (/admin/users)   GET /api/admin/users 목록
+Dashboard / Calendar            스스로 데이터를 불러오게 수정(다른 화면을 먼저 거치지 않으면 0 이던 버그),
+                                전체 개수는 totalElements, 마감일 없는 Task 는 마감 예정 / 달력에서 제외
+```
+
+**검증 (2026-09-22, 실제 브라우저 — Playwright + 설치된 Chrome, 사용자 두 명 A / B)** — 37 / 37 통과
+
+```text
+비로그인 → /login?redirect=/projects, 로그인 후 그 경로로
+틀린 비밀번호 → 문구, refresh 호출 0회 / 회원가입 검증 실패 → 필드별 문구
+refresh 쿠키 HttpOnly 로 저장 / 프로젝트 생성 → 소유 배지, DB 소유자 = A
+멤버 추가(없는 아이디 오류) → B 가 멤버로 / Task 생성 담당자 B → 카드 · DB 반영 / DOING 이동(PATCH 200)
+B 화면: 참여 배지, 수정·삭제 버튼 없음, 멤버 모달은 안내만, Kanban 에 A 의 Task
+검색: keyword(대소문자 무시, 설명) / status 필터 결과 없음 / 담당자 필터 1건
+동시 401 두 건(강제) → refresh 1회(single-flight) → 재시도로 화면 정상
+새로고침 → 로그인 유지 / USER 의 /admin/users → / / ADMIN 승격 → 배지 · 메뉴 · 사용자 목록
+멤버 제거 → DB 담당 해제, B 목록에서 사라짐
+B 의 refresh 토큰을 DB 에서 무효화 + 401 유도 → /login?expired=1 + 안내
+로그아웃 → 쿠키 삭제, 보호 화면 → /login / 브라우저 JS 예외 0 / CORS 오류 0
+```
+
+검증 스크립트의 첫 항목이 처음에 실패했는데 **검사가 틀렸다** — vue-router 는 `redirect=/projects` 로 `/` 를 인코딩하지 않는데 `%2F` 를 기대했다. 동작은 정상이었고(바로 다음 항목 "로그인 후 redirect 경로로 이동" 통과) 검사를 고쳐 재실행했다.
+
+**레이아웃** — `App.vue` 의 본문 좌우 여백(`pl-80 pr-80`, 각 320px)이 1280px 화면에서 본문을 약 400px 로 만든다. 전역 레이아웃은 기존 설계라 두고, Task 검색만 필터 2열 + 표 가로 스크롤로 맞췄다(1280 / 1920 스크린샷 확인). 다른 화면(Kanban 카드 폭 등)도 같은 이유로 좁다 — 레이아웃 조정은 Part B(UX 개선) 범위로 둔다.
+
+**검증 중 발견 → 수정 — Task 가 있는 Project 삭제가 500 이던 문제 (2026-09-22, 사용자 결정: 409)**
+
+소속 Task 가 있으면 `tasks.project_id` FK 에 걸려 `DataIntegrityViolationException` → catch-all **500 "서버 오류"** 였다. Task 를 함께 지우는 대신 **409 `PROJECT_HAS_TASKS`** 로 거절하기로 했다.
+
+- **두 겹으로 막는다.** 삭제 전 `existsByProjectId` 로 확인해 명확한 409 를 주고, 확인과 DELETE 사이에 Task 가 생기는 경합은 FK 위반을 잡아 **같은 409** 로 바꾼다. 멤버 중복 추가(확인 + PK)와 같은 구조 — 확인은 응답을 위해, 제약은 최종 방어선으로
+- 권한 검사가 먼저다 — 남의 Project 는 Task 가 있어도 409 가 아니라 404(존재를 알려주지 않는다)
+- 테스트 3개 추가(54개): 409 + 아무것도 안 지워짐 → Task 삭제 후 200, 남의 Project 는 404, **FK 경합 경로**(TaskMapper mock 이 "Task 없음" 이라 답하는데 실제로는 있는 상황) → 409. FK 경합 테스트는 catch 를 잠시 빼 실패하는 것을 확인했다(의도적 결함 주입)
+- 프론트 Projects 화면은 기존 오류 표시로 서버 문구("Task가 남아 있는 프로젝트는 삭제할 수 없습니다...")를 그대로 보여준다
+
+**기타**
+
+- 개발 DB 에 테스트 계정이 남는다 — E2E 실행마다 `e2ea…` / `e2eb…` 2개, 그중 `e2ea…` 는 ADMIN 으로 승격된다
+
+### 완료 — 1. Pagination (2026-09-22)
+
+위임받은 결정(추천 기본값):
+
+- **offset 방식** — 로드맵 예시 `?page=0&size=20`. page 0 부터, size 기본 20 / 1~100, page 최대 10000
+  - size 상한이 없으면 `size=100000` 으로 사실상 전체를 가져가 Pagination 의 의미가 없다
+  - page 상한은 offset 의 본질적 비용 때문이다 — OFFSET 이 커질수록 DB 가 앞의 행을 읽고 버린다. 깊은 페이지가 필요해지면 cursor(keyset) 방식을 검토한다
+  - offset 은 `long` 으로 계산한다(`page * size` int 오버플로)
+- **응답** — `data` 가 배열에서 `{ content, page, size, totalElements, totalPages, hasNext }` 로 바뀌었다(`PageResponse`). **프론트 store 를 함께 고쳤다** — Part A 화면은 페이지 UI 없이 첫 페이지를 최대 크기(100)로 가져온다
+- **개수 쿼리는 목록과 같은 조건 조각을 공유한다** — `TaskMapper.xml` 의 `<sql id="searchFromWhere">`, `ProjectMapper.xml` 의 `<sql id="accessibleByUser">`. 조건을 두 벌로 쓰면 `totalElements` 와 목록이 어긋난다(예: 권한 필터가 한쪽에만 걸려 남의 Task 개수가 새어 나감)
+- **정렬 끝에 id** — Task 는 Phase 3 에서 이미 `T.ID` 를 붙였고, Project 는 이번에 `P.ID` 를 추가했다. 없으면 같은 정렬 값끼리의 순서가 요청마다 달라져 페이지 경계에서 중복 / 누락이 생긴다
+- 두 쿼리(목록 / 개수)는 별도 문장이라 그 사이 데이터가 바뀌면 드물게 어긋날 수 있다(READ COMMITTED). 화면 표시용 값으로 보고 한 스냅샷으로 묶지 않았다
+- `PageQuery` 와 `TaskSearchCondition` 을 별도 `@ModelAttribute` 로 받는다. 같은 쿼리 스트링에서 각자 필요한 필드만 바인딩된다
+
+### 완료 — 2. Integration Test (2026-09-22)
+
+**구성**
+
+```text
+TestcontainersConfiguration   postgres:16-alpine + @ServiceConnection (개발 DB 와 같은 16)
+                              → datasource 가 컨테이너로 바뀌고 Flyway 가 V1~V7 을 빈 DB 에 처음부터 적용
+IntegrationTestSupport        @SpringBootTest + MockMvc — Security 필터 체인 / JWT / 예외 핸들러 / MyBatis 를 모두 실제로 태운다
+                              인증은 실제 회원가입 → 로그인 토큰. 테스트용 우회 인증을 두지 않는다
+```
+
+- **로컬 개발 DB(5434)를 더 이상 쓰지 않는다.** 이전 `BackendApplicationTests` 는 개발 DB 에 붙어 DB 가 꺼져 있으면 실패했고 개발 데이터를 건드릴 수 있었다. 첫 실행에서 테스트 로그로 `jdbc:postgresql://localhost:<임의포트>/test` 와 `Successfully applied 7 migrations` 를 확인했다 — **빌드 성공만으로는 어디에 붙었는지 알 수 없어서** 따로 확인했다
+- **격리는 고유한 데이터로.** 테스트마다 사용자 / Project / Task 이름을 고유하게 만들고, 조회는 그 테스트가 만든 projectId 로 거른다. HTTP 레벨 테스트에서 `@Transactional` 롤백은 요청 처리 트랜잭션에 적용되지 않아 격리 수단이 되지 못한다
+- ADMIN 은 테스트 안에서 JDBC 로 승격한다 — 재로그인 없이 같은 토큰이 ADMIN 으로 동작하는 것 자체가 "role 을 매 요청 DB 에서 읽는다" 는 Phase 2 결정의 검증이다
+- **Transaction 테스트는 실패 주입이 필요해 `TaskMapper` 를 `@MockitoBean` 으로 바꾼다.** bean 구성이 달라 별도 컨텍스트(컨테이너)로 돈다. 그래서 이 클래스는 Task 를 만들지 않는 시나리오(멤버 제거)만 다룬다
+
+**테스트 목록 (50개)**
+
+```text
+Auth (4)            로그인 토큰 / 쿠키 속성, 틀린 비밀번호 401 + 쿠키 없음, 토큰 없음 / 위조 401,
+                    USER 관리자 API 403 → 승격 후 같은 토큰 200
+RefreshToken (8)    회전, 쿠키 없음 401, 재사용 → family 전체 무효화, 다른 family 무영향,
+                    로그아웃 삭제 쿠키 + 복사본 서버 무효화, 옛 쿠키 로그아웃 → 현재 쿠키도 무효,
+                    로그아웃 멱등(없음 / 엉터리 / 두 번), 로그아웃 permitAll
+ProjectOwnership(4) 소유자 = 토큰(body ownerId 무시), 남의 것 404 ×3 + DB 불변, 목록 필터 / ADMIN 전체, ADMIN 수정 시 소유자 유지
+ProjectMember (6)   멤버 읽기 200 / 관리 403 ×3, 비참여자 404, 참여자 순서, 추가 실패(중복 / 소유자 409, 없는 아이디 404, 대소문자),
+                    제거 → 접근 차단 + 담당 해제(소유자 담당 유지), 제거 멱등
+Task (7)            남의 Project 에 생성 404, 남의 Task 404 ×4 + DB 불변, 남의 Project 로 이동 404 + DB 불변,
+                    멤버의 Task 쓰기, 담당자 자격(외부인 / 비참여 ADMIN 400), PATCH 는 상태만 + updated_at, PATCH 검증 400
+TaskSearch (12)     keyword 대소문자 / 설명, % _ 글자 취급, 공백 무시, 필터 6종 + AND, 생성일 범위 양 끝 포함,
+                    Priority 의미 순서, DueDate NULLS LAST(양방향), UpdatedAt, 정렬 화이트리스트 / SQL 조각 400 + 고정 문구,
+                    잘못된 값 / 범위 역전 400, ?admin=true&viewerId 위조 무시, 멤버 / ADMIN 검색 범위
+Pagination (7)      25건 10/10/5 메타데이터 + 범위 밖 페이지, 동률 정렬에서 페이지 합집합 중복·누락 없음(3개 정렬),
+                    totalElements 가 필터 / 권한 반영, 기본값 20, 경계 400(size 0·101·abc, page -1·10001), Project 목록
+Transaction (1)     멤버 제거 중 담당 해제 실패 → 멤버 삭제 롤백
+BackendApplication  컨텍스트 기동
+```
+
+**테스트가 실제로 잡는지 확인 (의도적 결함 주입, 2026-09-22)**
+
+처음부터 전부 통과했기 때문에, 테스트가 무언가를 검사하는지 코드를 세 군데 일부러 망가뜨려 확인했다.
+
+```text
+ProjectService 읽기 검사를 항상 통과(true ||)   → 6개 실패 (Ownership / Member / Task 의 404 계열)
+LIKE 이스케이프 제거                            → 1개 실패 (% _ 글자 취급)
+ProjectMemberService.remove 의 @Transactional 제거 → 1개 실패 (롤백)
+```
+
+세 곳 모두 되돌린 뒤 50개 통과, 두 파일이 커밋된 내용과 diff 없음을 확인했다.
+
+**테스트로 고정하지 않은 것**
+
+- Access Token 만료 → 401 → 갱신 → 재시도 — 시계를 조작해야 한다(30분). 필요하면 짧은 만료 프로파일로 추가
+- 동시성 — refresh 동시 회전 race(4단계에서 psql 로 재현한 것), 멤버 중복 추가 경합. 멀티스레드 테스트가 필요하다
+- 3-3-B 의 rotate() 롤백(INSERT 실패 시 UPDATE 롤백) — `RefreshTokenMapper` 를 mock 하면 로그인 자체가 안 되어 이번 방식으로는 어렵다. spy 로 특정 호출만 실패시키는 방식을 검토
+
+## Phase 3 기록 요약 (완료, 2026-09-22)
+
+```text
+핵심 CRUD 점검 (Ownership / Role 적용)     ✅  멤버십 도입에 맞춰 읽기 / 관리 두 등급으로 재정리
+  ↓
+Project 멤버십 (V6)                        ✅  범위 확대 — Assignee 의 전제 (로드맵 §2 조정 기록)
+  ↓
+상태(Status) 변경 API                      ✅  PATCH /api/tasks/{id}/status
+  ↓
+검색 — 제목 / 설명                          ✅
+  ↓
+필터 — Status / Priority / Project / Assignee / Due Date / Created Date   ✅
+  ↓
+정렬 — Created At / Updated At(V7) / Priority / Due Date                  ✅
+```
+
+**Phase 3 의 모든 항목이 완료됐다 (2026-09-22).** 아래 "Phase 3 기록" 참조. 같은 날 사용자 승인으로 Phase 4 로 전환했다.
+
+## Phase 3 기록
+
+### 결정 — Assignee: 멤버십까지 도입 (2026-09-22, 사용자 결정)
+
+Phase 2-A 구조(소유자만 접근)에서는 담당자가 될 수 있는 사람이 소유자 본인뿐이다. 선택지는 제외 / 멤버십 도입 / 형식적 컬럼이었고 **멤버십 도입**을 택했다. 로드맵 §2 조정 기록에 범위 확대로 남겼다.
+
+### 설계 — 멤버십과 접근 규칙
+
+```text
+참여자(participant) = 소유자(projects.owner_id) ∪ 멤버(project_members)
+
+읽기 (findReadableOrThrow)     ADMIN / 소유자 / 멤버   — 아니면 404 (존재를 알려주지 않음)
+관리 (findManageableOrThrow)   ADMIN / 소유자          — 읽기 불가면 404, 읽기만 가능(멤버)이면 403 PROJECT_FORBIDDEN
+
+Project  조회 = 읽기 / 수정·삭제 = 관리
+멤버     목록 = 읽기 / 추가·제거 = 관리
+Task     모든 동작 = 부모 Project 읽기 (참여자는 Task 를 만들고 고치고 지울 수 있다)
+```
+
+- **소유자는 `project_members` 에 넣지 않는다.** 소유자의 단일 진실은 `projects.owner_id` 다. 두 곳에 두면 소유자 변경 시 두 곳을 맞춰야 한다. 그래서 소유자를 멤버로 추가하려 하면 409, 소유자 id 로 제거하면 멱등 200(변화 없음)
+- **멤버에게 403, 비참여자에게 404.** Phase 2-A 의 "남의 것은 404" 는 존재를 숨기기 위해서였다. 멤버는 이미 존재를 알고 있으므로 숨길 이유가 없고, 404 를 주면 "보이는데 없다고 한다" 는 모순이 생긴다
+- **초대는 로그인 아이디로.** 사용자는 서로의 내부 id 를 모른다. 회원가입과 같은 정규화(소문자)를 거친다. 없는 아이디는 404 `USER_NOT_FOUND`
+- **중복 추가는 확인 + PK.** 확인과 INSERT 사이의 동시 요청은 `PRIMARY KEY (project_id, user_id)` 가 막고, `DuplicateKeyException` 을 같은 409 로 바꾼다
+- **담당자는 참여자만.** 대상 Project(수정이면 옮겨 간 뒤의 Project) 기준으로 검사한다. ADMIN 도 참여자가 아니면 담당자가 될 수 없다. DB 제약으로 표현하려면 소유자와 멤버를 한 테이블에 모아야 해 서비스에서 검사한다
+- **멤버 제거 = 멤버 행 삭제 + 그 Project 에서 맡던 Task 담당 해제, 한 트랜잭션.** 한쪽만 반영되면 "참여자가 아닌 담당자" 가 남는다. 멤버가 아니면(0 행) 담당 해제도 하지 않는다 — 소유자 id 가 넘어왔을 때 소유자의 담당이 풀리지 않게
+
+### 설계 — 검색 / 필터 / 정렬 (`GET /api/tasks`)
+
+- **조건은 전부 선택, AND 결합.** MyBatis `<where>` + `<if>`. 조건이 없으면 기존 목록과 같다(하위 호환)
+- **조회자 정보는 검색 조건 객체에 싣지 않는다.** `TaskSearchCondition` 은 `@ModelAttribute` 로 바인딩되므로 setter 가 있는 필드는 전부 클라이언트가 채울 수 있다. 여기에 `admin` / `viewerId` 를 두면 `?admin=true` 로 전체를 볼 수 있다. `TaskMapper.search(c, viewerId, admin)` 의 별도 파라미터로만 넘긴다. 검증에서 `?admin=true&viewerId=소유자` 를 붙여도 자기 Task 만 나오는 것을 확인했다
+- **기본값이 제한 쪽이다.** `admin` 이 false 면 참여 Project 로 제한한다. Phase 2-A 에서 "ownerId 가 null 이면 전체" 를 피한 것과 같은 기준 — 실수가 전체 노출이 아니라 빈 결과가 되게 한다
+- **정렬은 `${}` 없이 `<choose>` 화이트리스트.** `ORDER BY` 의 컬럼과 방향은 값이 아니라 식별자라 `#{}` 바인딩이 안 되고, 그래서 `${sort}` 를 쓰고 싶어지는 자리다. 그게 SQL injection 의 전형적인 지점이다. `TaskSortField` / `SortDirection` enum 밖의 값은 바인딩 단계에서 400 이 되고, SQL 에는 문자열이 들어가지 않는다
+- **Priority 정렬은 의미 순서.** VARCHAR 라 문자열 정렬하면 `HIGH < LOW < MEDIUM` 이 된다. `CASE` 로 LOW 1 / MEDIUM 2 / HIGH 3
+- **Due Date 정렬은 `NULLS LAST`.** 마감일 없는 Task 는 방향과 무관하게 뒤로
+- **동률은 `T.ID` 로.** 같은 정렬 값끼리 순서가 요청마다 바뀌지 않게 한다. Phase 4 Pagination 에서 페이지 경계가 흔들리지 않게 하는 전제
+- **키워드는 `ILIKE` + 이스케이프.** 사용자가 입력한 `%` `_` `\` 는 와일드카드가 아니라 글자다(`ESCAPE '\'`). 공백만 있으면 조건을 적용하지 않는다. `LIKE '%…%'` 는 인덱스를 못 탄다 — 데이터가 커지면 trigram 인덱스 / 전문 검색을 검토한다(이번 범위 밖)
+- **날짜 범위는 양 끝 포함.** `createdTo` 는 "그날 끝까지" 라 `< createdTo + 1일` 로 비교한다. from > to 는 `@AssertTrue` 로 400
+- **참여하지 않은 `projectId` 로 거르면 빈 목록.** 404 가 아니다 — 목록 필터는 "보이는 것 중에서" 거르는 것이다
+- **바인딩 실패 메시지를 고정 문구로.** `?status=FOO` 의 기본 메시지는 변환기 내부 문구와 클래스명을 담는다. `GlobalExceptionHandler` 에서 `isBindingFailure()` 면 "허용되지 않는 값입니다." 로 바꾼다
+
+### 설계 — 상태 변경 / updated_at
+
+- `PATCH /api/tasks/{id}/status` — 상태 한 필드만. PUT 은 전체를 보내야 해서, 화면이 모르는 필드(예: 새로 생긴 `assigneeId`)를 덮어쓸 수 있다. 프론트 `changeStatus` 도 PATCH 로 바꿨다
+- `updated_at` (V7) — 기존 행은 `created_at` 으로 백필. 값은 SQL `NOW()` 로만 채운다(`update` / `updateStatus` / `clearAssignee`). V4 의 만료 판단과 같은 기준 — 애플리케이션 시계와 DB 시계를 섞지 않는다
+
+### 스키마 (V6 / V7)
+
+```text
+V6  project_members (project_id FK ON DELETE CASCADE, user_id FK, created_at, PK(project_id, user_id))
+    idx_project_members_user_id    "내가 멤버인 Project" 조회
+    tasks.assignee_id (FK users, NULL 허용) + idx_tasks_assignee_id
+    idx_tasks_project_id           V1 부터 없던 인덱스. Project 필터 / 접근 JOIN 이 모두 project_id 로 거른다
+V7  tasks.updated_at (백필 → NOT NULL → DEFAULT NOW())
+```
+
+`ON DELETE CASCADE` 는 `project_members` 에만 — Project 를 지우면 멤버 관계도 의미가 없다. 사용자 삭제(`users`) 쪽은 지정하지 않았다(V5 와 같은 판단).
+
+### 추가 / 변경된 API
+
+```text
+GET    /api/projects/{id}/members           참여자 목록 (OWNER 먼저, MEMBER 참여 순)   읽기
+POST   /api/projects/{id}/members           { loginId }                               관리
+DELETE /api/projects/{id}/members/{userId}  멱등, 담당 해제 포함                        관리
+PATCH  /api/tasks/{id}/status               { status }
+GET    /api/tasks                           ?keyword&status&priority&projectId&assigneeId
+                                            &dueFrom&dueTo&createdFrom&createdTo&sort&direction
+TaskRequest / TaskResponse  + assigneeId (+ updatedAt)
+ProjectResponse             + ownerId (내가 관리할 수 있는지 화면이 판단할 근거)
+```
+
+새 오류 코드: `PROJECT_FORBIDDEN` 403 / `USER_NOT_FOUND` 404 / `MEMBER_ALREADY_EXISTS` 409 / `INVALID_ASSIGNEE` 400.
+
+### 검증 기록 (2026-09-22 15:44, curl — 소유자 O / 멤버 M / 외부인 X / ADMIN, ADMIN 은 테스트 계정을 psql 로 승격)
+
+```text
+Flyway                       V6, V7 적용 (now at version v7)
+멤버 관리
+  O 가 M 추가(대문자 아이디)     200 (정규화)
+  중복 / 소유자 본인 추가        409 / 409
+  없는 아이디                   404 USER_NOT_FOUND
+  M 이 멤버 추가                403 PROJECT_FORBIDDEN
+  X 가 P1 에 추가               404 PROJECT_NOT_FOUND
+  참여자 목록 (M / X)            OWNER, MEMBER / 404
+멤버의 Project 접근
+  M  GET / PUT / DELETE P1      200 / 403 / 403
+  목록에 P1 (M / X)              있음 / 없음
+Task / 담당자
+  M 이 T1 생성(담당 M)            200
+  담당 = X(비참여자)              400 INVALID_ASSIGNEE
+  X GET T1 / M GET T2            404 / 200
+검색 / 필터 (O, P1)
+  기본                          T4 T3 T2 T1 (created DESC)
+  keyword=login                 T4(LOGIN) T1(login) — 대소문자 무시
+  keyword=50% / % / _           T3 만 — 글자로 취급 (이스케이프 없으면 % 는 전체와 일치)
+  keyword=공백                   전체 (조건 미적용)
+  status / priority / assignee / due 범위 / created 오늘 / createdTo=어제 / 남의 projectId / status+priority
+                                각각 기대 결과, 어제·남의 것은 빈 목록
+정렬
+  PRIORITY DESC / ASC           HIGH→LOW / LOW→HIGH (의미 순서)
+  DUE_DATE ASC / DESC           마감 없는 T3 가 양쪽 모두 맨 뒤
+  sort=FOO / sort=ID; DROP ...  400, field=sort "허용되지 않는 값입니다."
+  status=FOO / dueFrom=abc      400 (고정 문구) / dueFrom>dueTo 400
+조회자 위조  X 가 ?admin=true&viewerId=O    자기 TX 만
+상태 변경
+  M 이 T2 → DONE                200, updated_at > created_at, 다른 필드 그대로
+  X 가 변경 / status=FOO / 누락   404 / 400 / 400
+  UPDATED_AT DESC 첫 번째        T2
+멤버 제거
+  O 가 M 제거                   200, T1 담당 39 → null, M 은 P1 / T1 모두 404, M 검색 0 건
+  다시 제거 / 소유자 id 제거      200 / 200, 소유자 담당 유지
+ADMIN
+  검색 결과 = DB 전체 6 건, 참여자 목록 200, PUT P1 200(소유자 유지), 멤버 추가 200
+  ADMIN 을 담당자로(비참여)       400 INVALID_ASSIGNEE
+회귀  토큰 없음 401 / auto-mapping 경고 0 / gradlew test 통과 / 프론트 type-check 통과
+```
+
+검증 스크립트의 "ADMIN 검색에 T1·TX 모두?" 항목이 처음에 `grep -c`(줄 수)로 세어 한 줄짜리 JSON 에서 항상 1 이 나왔다 — **검증이 아니었다.** `grep -o | wc -l` 로 다시 세어 ADMIN 결과 6 건 = DB 6 건, O 결과에 TX 0 건을 확인했다.
+
+### 남긴 것 (이번 범위 밖)
+
+- 검색 성능 — `ILIKE '%…%'` 는 인덱스를 못 탄다. trigram / 전문 검색은 데이터가 커졌을 때 측정 후 검토
+- 확인 후 쓰기 사이의 경합 — 담당자 검사 직후 그 사람이 멤버에서 제거되면 참여자가 아닌 담당자가 한 건 남을 수 있다. 빈도가 낮아 이번에는 두지 않았다. 막으려면 검사 + INSERT 를 한 트랜잭션에 두고 멤버 행을 잠가야 한다
+- 멤버 스스로 나가기, 초대 수락 흐름, 멤버별 권한 세분화
+- Pagination / 테스트 코드 고정 — Phase 4
+
+### 완료 판단 — Phase 3 (2026-09-22)
+
+로드맵 §4-A Phase 3 의 핵심 CRUD 점검 / 상태 변경 API / 검색 / 필터 6종 / 정렬 4종이 모두 구현되고 실제 요청으로 검증됐다. "모든 신규 API 가 처음부터 Ownership / Role 규칙을 포함한다" 도 멤버 API · 검색 · 상태 변경 모두 충족한다. **Phase 3 은 완료 조건을 충족했다고 판단한다. Phase 4 전환은 사용자 승인 후에 한다.**
+
+## Phase 2 기록 (완료, 2026-09-22)
+
+### Phase 2 작업 순서
 
 ```text
 users 테이블 (V2 Migration)              ✅ 완료
@@ -59,8 +364,10 @@ Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검�
   ↓
 Refresh Token (HttpOnly Cookie) + 로그아웃   ✅ 완료 (회전 + 재사용 탐지 + 로그아웃, 2026-09-22)
   ↓
-[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
+[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사   ✅ 완료 (2026-09-22, 실제 요청 검증 완료)
 ```
+
+**Phase 2 의 모든 항목이 완료됐다 (2026-09-22).** 아래 "완료 — Phase 2-A Ownership / Phase 2 완료 판단" 참조. 같은 날 사용자 승인으로 Phase 3 으로 전환했다.
 
 **`Authentication (인증)`은 JWT 검증 필터 4단계에 포함되어 완료했다** (2026-08-31, 사용자 확인). 4단계에서 `SecurityContext`를 채우고 컨트롤러가 `@AuthenticationPrincipal`로 사용자를 받는 것까지 끝나, 별도 항목으로 남은 작업이 없다. 로드맵 §4-A Phase 2의 구현 순서에서 두 항목의 경계가 명시되지 않았던 부분을 여기서 정리한다 — **다음 작업은 Authorization이다.**
 
@@ -72,7 +379,7 @@ Refresh Token이 존재하는 이유는 Access Token이 **거절당하기 때문
 
 Refresh Token 테이블이 V4를 쓰게 되므로 Phase 2-A의 `projects.owner_id`는 V5가 된다.
 
-## Phase 2 진행 상황
+### Phase 2 진행 상황
 
 ### 완료 — `users` 테이블 (`V2__add_users.sql`)
 
@@ -1373,7 +1680,7 @@ ADMIN → 관리자 기능 접근 가능          ✅  이번에
     - refresh 자체는 피해가 제한적이다. **새 Access Token은 응답 body로 나가고 CORS가 다른 Origin의 응답 읽기를 막는다.** 공격자가 할 수 있는 건 강제 회전 정도다
     - **로그아웃은 다르다.** CSRF로 호출되면 강제 로그아웃이라는 실제 피해가 있다. `SameSite` + `Path`로 어디까지 막히고 무엇이 남는지 구현 시점에 정리한다
 - **만료된 행 정리(스케줄러)는 범위 밖.** TODO
-- **프론트의 동시 갱신 문제는 인지하되 이번 범위 밖.** 여러 요청이 동시에 401을 받으면 refresh를 동시에 여러 번 호출하고, 회전 때문에 서로를 무효화한다. 프론트에서 refresh 호출을 하나로 묶어야 한다 (Part B)
+- **프론트의 동시 갱신 문제는 인지하되 이번 범위 밖.** 여러 요청이 동시에 401을 받으면 refresh를 동시에 여러 번 호출하고, 회전 때문에 서로를 무효화한다. 프론트에서 refresh 호출을 하나로 묶어야 한다 (Part B) → **2026-09-22 Phase 4 프론트 작업에서 구현(single-flight). "프론트 — 로그인과 백엔드 기능 화면" 참조**
 
 ### 완료 — Refresh Token 1단계 (V4 Migration, 2026-09-01)
 
@@ -3024,9 +3331,79 @@ DB
 5  로그아웃 (무효화 + 쿠키 삭제)              ✅  5-1 Path / 5-2-A 뼈대 / 5-2-B DB 무효화
 ```
 
-**`Refresh Token (HttpOnly Cookie) + 로그아웃` 항목이 완료됐다.** 설계에서 범위 밖으로 둔 것은 그대로 남는다 — 만료 행 정리 스케줄러(TODO), 프론트의 동시 갱신 묶기(Part B), 부분 유니크 인덱스로 "family 당 living 하나" 불변식을 DB 가 강제하는 것(도입하지 않음).
+**`Refresh Token (HttpOnly Cookie) + 로그아웃` 항목이 완료됐다.** 설계에서 범위 밖으로 둔 것은 그대로 남는다 — 만료 행 정리 스케줄러(TODO), 프론트의 동시 갱신 묶기(Part B → 2026-09-22 Phase 4 에서 구현), 부분 유니크 인덱스로 "family 당 living 하나" 불변식을 DB 가 강제하는 것(도입하지 않음).
 
-Phase 2 는 끝나지 않았다. 다음 항목은 `[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사` 다.
+Phase 2 는 끝나지 않았다. 다음 항목은 `[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사` 다. → **완료. 아래 참조.**
+
+### 완료 — Phase 2-A Ownership (2026-09-22)
+
+사용자 요청으로 V5 SQL 과 Ownership 구현은 Claude Code 가 작성했다 (CLAUDE.md "사용자가 명시적으로 요청한 경우에만 백엔드 코드를 작성한다").
+
+```text
+V5 Migration — projects.owner_id                    ✅
+생성 시 소유자 기록 (Access Token 기준)               ✅
+Project 조회 / 수정 / 삭제 Ownership 검사             ✅
+Task 접근 — 부모 Project 규칙을 따름                  ✅
+ADMIN 정책 — 전체 접근                               ✅
+```
+
+#### 결정 — V5 (2026-09-22, 사용자 결정: 추천대로)
+
+```text
+① 기존 행 소유자   ADMIN 으로 백필 (여럿이면 MIN(id)). Project 가 있는데 ADMIN 이 없으면 SET NOT NULL 에서 실패 — 조용히 틀린 소유자보다 멈추는 쪽
+② ON DELETE        지정 안 함 (NO ACTION = Project 를 가진 사용자는 삭제 거부). 사용자 삭제 기능이 없고 CASCADE 는 연쇄 삭제
+③ 인덱스           idx_projects_owner_id. PostgreSQL 은 FK 에 인덱스를 자동으로 만들지 않는다
+```
+
+순서는 V3 과 같다 — nullable 추가 → 백필 → `SET NOT NULL` → 제약. **V5 는 적용됐으므로 수정하지 않는다** (Flyway checksum). 바꿀 것은 V6 로.
+
+V5 직후 `POST /api/projects` 가 500(`owner_id` not-null 위반)인 것을 확인했다 — 스키마가 막아주고 있다는 증거이자 다음 작업(생성 시 소유자 기록)의 이유.
+
+#### 결정 — Ownership 구현 (2026-09-22, "그냥 구현해줘" 에 따라 추천 기본값으로 진행)
+
+- **남의 리소스는 404 (403 아님).** 없는 것과 남의 것을 같은 `PROJECT_NOT_FOUND` / `TASK_NOT_FOUND` 로 응답한다. 구분해 응답하면 남의 리소스가 **존재한다**는 사실을 알려준다. 목록에서도 안 보이므로 일관된다. 구분은 서버 로그(`project access denied: projectId, userId, ownerId`)에만 남긴다 — Refresh Token 의 "응답은 하나로, 사유는 로그에서" 와 같은 기준
+- **ADMIN 은 전체 접근 (조회 / 수정 / 삭제).** ADMIN 이 수정해도 소유자는 바뀌지 않는다 — `update` SQL 이 `OWNER_ID` 를 건드리지 않는다
+- **접근 규칙은 한 곳 — `ProjectService.findAccessibleOrThrow(id, user)`.** 로드맵 Phase 2-A 의 "Controller 에 권한 검사를 흩뿌리지 않는다". Task 는 소유자를 따로 두지 않고 이 메서드를 거친다(`TaskService` 가 `ProjectMapper` 대신 `ProjectService` 를 의존). 판단 재료는 도메인(`Project.isOwnedBy`, `AuthUser.isAdmin`)
+- **소유자는 Access Token 에서만.** `ProjectRequest` 에 `ownerId` 필드를 두지 않는다. Jackson 은 모르는 필드를 에러 없이 버리므로 body 로 위조해도 들어갈 자리가 없다. `toDomain()` 은 요청 필드만 변환하고 소유자는 서비스가 채운다
+- **목록 필터링은 SQL 에서.** `findAll` / `findAllByOwnerId` 두 쿼리로 나눴다. "ownerId 가 null 이면 전체" 한 쿼리로 합치지 않은 이유 — 실수로 null 이 넘어가는 순간 **전체가 노출**된다. Task 목록은 `JOIN PROJECTS ... WHERE P.OWNER_ID = ?`
+- **Task 수정은 두 번 검사한다.** 현재 Task 에 접근 가능(`TASK_NOT_FOUND`) + 옮겨 갈 Project 에 접근 가능(`PROJECT_NOT_FOUND`). 후자가 없으면 자기 Task 를 남의 Project 로 옮겨 넣을 수 있다
+- 서비스 시그니처는 `AuthUser` 를 받는다(`Long` 이 아니라). ADMIN 판단에 role 이 필요하다
+- `ProjectResponse` 에 `ownerId` 는 넣지 않았다. 필요해지면 추가한다
+- `ProjectMapper.existsById` 는 쓰는 곳이 없어져 제거했다
+
+#### 검증 기록 (2026-09-22 15:26, curl — 사용자 A / B, ADMIN 은 테스트 계정을 psql 로 승격)
+
+```text
+생성 — A 가 body 에 ownerId=B 위조          200, DB owner = A (위조 무시)
+목록 — A / B / ADMIN                         A: 자기 것만 / B: 자기 것만 / ADMIN: 전체(백필된 1~4 포함)
+A → B 의 Project  GET / PUT / DELETE         404 PROJECT_NOT_FOUND ×3 (없는 id 와 같은 응답)
+A → 자기 Project  GET                        200
+ADMIN → B 의 Project  GET / PUT              200 / 200, DB owner 는 B 그대로
+Task — A 가 자기 Project 에 생성              200
+Task — A 가 B 의 Project 에 생성              404 PROJECT_NOT_FOUND
+Task — B 가 A 의 Task  GET / PUT / DELETE     404 TASK_NOT_FOUND ×3
+Task — A 가 자기 Task 를 B 의 Project 로 이동  404 PROJECT_NOT_FOUND, DB project_id 그대로
+Task — A / ADMIN GET                         200 / 200
+Task 목록 — A / B / ADMIN                     포함 / 미포함 / 포함
+회귀 — 토큰 없음 401 / USER → /api/admin 403 / ADMIN → /api/admin 200
+서버 로그 — 거절 8 건 모두 project access denied: projectId, userId, ownerId 로 기록
+gradlew test                                 통과
+```
+
+### 완료 판단 — Phase 2 (2026-09-22)
+
+로드맵 §4-A Phase 2 의 검증 항목:
+
+```text
+인증되지 않은 요청            → 401                 ✅ (Spring Security 설정 / JWT 검증 필터, 이번 회귀에서도 재확인)
+인증됐지만 권한 없음           → 403                 ✅ (Authorization, 이번 회귀에서도 재확인)
+다른 사용자의 Project 접근     → Ownership 검사 실패  ✅ (Phase 2-A, 404 로 응답)
+ADMIN                         → 관리자 기능 접근 가능 ✅ (Authorization / Phase 2-A)
+```
+
+`남은 작업` 의 모든 항목이 ✅ 다. **Phase 2 는 완료 조건을 충족했다고 판단한다.** Phase 전환(Phase 3 — Task 핵심 CRUD / Search / Filter / Sort)은 **사용자 승인 후**에 한다.
+
+범위 밖으로 남긴 것 — 만료 refresh 행 정리 스케줄러(TODO), 프론트 동시 갱신 묶기(Part B → 2026-09-22 Phase 4 에서 구현). 이 검증들은 curl 로 한 것이며, 테스트 코드로 고정하는 것(§3.1 "401 / 403 / Ownership 위반 / ADMIN 접근을 각각 테스트로 고정")은 Phase 4 Integration Test / Testcontainers 범위다.
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 
@@ -3316,17 +3693,17 @@ axios는 응답 헤더 키를 소문자로 정규화한다.
 ```text
 Backend 기반          ✅ 완료
   ↓
-인증 / 인가          ← 현재 Phase
+인증 / 인가          ✅ 완료 (2026-09-22)
   ↓
-Task 핵심 CRUD / Search / Filter / Sort
+Task 핵심 CRUD / Search / Filter / Sort   ✅ 완료 (2026-09-22)
   ↓
-Pagination
+Pagination                                ← 현재 Phase (Phase 4)
   ↓
-Integration Test / Testcontainers
+Integration Test / Testcontainers         ← 현재 Phase (Phase 4)
   ↓
-Docker
+Docker                                    ← 현재 Phase (Phase 4)
   ↓
-GitLab CI/CD
+CI/CD (Jenkins / Kubernetes / Argo CD)    ← 2026-09-22 로드맵 변경 (§2 조정 기록)
 ```
 
 ## Part A 완료 조건
@@ -3338,7 +3715,7 @@ Testcontainers 기반 Integration Test 통과
   (인증 / 인가 / Ownership / CRUD / 검색 / Pagination)
 401 / 403 / Ownership 위반 / ADMIN 접근이 각각 테스트로 고정됨
 Docker Compose로 전체 환경이 한 번에 실행됨
-GitLab CI/CD Pipeline이 Build → Test → Image Push → Deploy → Smoke Test까지 통과
+Jenkins Pipeline이 Build → Test → Image Push → Manifest 갱신까지 통과하고, Argo CD Sync 후 Smoke Test 통과
 하나의 요청을 Request ID로 로그에서 추적 가능
 ```
 

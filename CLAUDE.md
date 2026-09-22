@@ -224,7 +224,7 @@ npm run format           # prettier --write src/
 cd backend
 docker compose up -d     # starts PostgreSQL on localhost:5434
 ./gradlew bootRun        # Spring Boot app on localhost:8092
-./gradlew test           # run backend tests
+./gradlew test           # run backend tests (Docker 필요 — Testcontainers 가 PostgreSQL 컨테이너를 띄운다. 로컬 개발 DB 는 쓰지 않는다)
 ./gradlew test --tests "com.jiralite.backend.BackendApplicationTests"
 ```
 
@@ -236,10 +236,13 @@ docker compose up -d     # starts PostgreSQL on localhost:5434
 
 * **Views** (`src/views/`)
 
+    * `Login.vue` — 로그인 / 회원가입 (사이드바 없이 표시, route meta `public`)
     * `Dashboard.vue`
-    * `Projects.vue`
-    * `TaskBoard.vue`
+    * `Projects.vue` — 멤버 관리 모달 포함
+    * `TaskBoard.vue` — Kanban, 담당자 지정
+    * `TaskSearch.vue` — 검색 / 필터 / 정렬 / 페이지
     * `Calendar.vue`
+    * `AdminUsers.vue` — ADMIN 전용 (route meta `admin`)
     * `Settings.vue`는 현재 구현되지 않았으며 route도 주석 처리되어 있다.
 * **Routes**
 
@@ -248,9 +251,16 @@ docker compose up -d     # starts PostgreSQL on localhost:5434
 
     * Pinia setup-store syntax를 사용한다.
     * `defineStore('name', () => {...})` 형태를 유지한다.
+    * `src/stores/auth.ts` — 로그인 사용자(`/api/users/me`), 세션 복구
     * `src/stores/project.ts`
     * `src/stores/task.ts`
 * Stores는 공유 axios client인 `src/lib/api.ts`를 통해 backend REST API를 호출한다.
+* 인증은 `src/lib/api.ts`가 담당한다.
+    * Access Token은 메모리에만 둔다(localStorage 금지). 새로고침 시 refresh 쿠키로 복구한다.
+    * `withCredentials: true` — Origin이 달라 켜지 않으면 refresh 쿠키가 저장 / 전송되지 않는다.
+    * 401이면 refresh 후 한 번 재시도한다. refresh는 single-flight로 묶는다(동시 호출은 재사용 탐지를 발동시킨다).
+    * 라우터 가드 / 메뉴 숨김은 UX 장치다. 권한 판단은 항상 서버가 한다.
+* 목록 API는 `PageResponse`(`content` 등)로 감싸져 온다. 화면은 첫 페이지를 `MAX_PAGE_SIZE`(100)로 가져온다.
 * `Task.projectId`는 Task와 Project를 연결한다.
 * Status/Priority 타입은 backend enum 및 database의 VARCHAR 값과 일치하도록 유지한다.
 * Path alias `@`는 `frontend/src`를 가리킨다.
@@ -341,11 +351,16 @@ Mapper interface가 `com.jiralite.backend` 하위에 있는 한
 
 현재 PostgreSQL을 사용한다.
 
-`schema.sql`의 주요 구조:
+스키마는 Flyway migration(`src/main/resources/db/migration/V*.sql`)으로 관리한다.
+적용된 migration은 수정하지 않는다(checksum 불일치로 기동 실패) — 변경은 새 버전으로 추가한다.
 
-* `projects`
-* `tasks`
-* `tasks.project_id` → `projects.id` FK
+주요 구조:
+
+* `users`
+* `refresh_tokens` — `user_id` → `users.id`
+* `projects` — `owner_id` → `users.id`
+* `project_members` — (`project_id`, `user_id`) PK, `project_id` → `projects.id` ON DELETE CASCADE
+* `tasks` — `project_id` → `projects.id`, `assignee_id` → `users.id`
 
 Status/Priority는 DB에서 `VARCHAR`로 저장하며,
 Java domain에서는 enum을 사용한다.
@@ -453,10 +468,11 @@ JPA를 병행 도입하지 않는다.
 * Message Broker
 * Distributed Lock
 * API Gateway
-* Kubernetes
-* Argo CD
 
 "미래를 대비한다"는 이유만으로 위 기술을 선행 도입하지 않는다.
+
+Kubernetes / Argo CD / Jenkins는 로드맵에 따라 **Phase 5(CI/CD)에서 도입한다.**
+그 전 Phase에서 선행 도입하지 않는다.
 
 로드맵에 기술 도입 시점이나 선택이 명시되어 있지 않은 경우
 사용자 확인 없이 임의로 선택하지 않는다.

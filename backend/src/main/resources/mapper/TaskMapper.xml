@@ -3,39 +3,122 @@
         PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.jiralite.backend.mapper.TaskMapper">
-    <select id="findAll" resultType="Task">
-        SELECT
-            ID
-            , PROJECT_ID
-            , TITLE
-            , DESCRIPTION
-            , STATUS
-            , PRIORITY
-            , DUE_DATE
-            , CREATED_AT
-        FROM TASKS
+
+    <sql id="taskColumns">
+        T.ID
+        , T.PROJECT_ID
+        , T.TITLE
+        , T.DESCRIPTION
+        , T.STATUS
+        , T.PRIORITY
+        , T.DUE_DATE
+        , T.ASSIGNEE_ID
+        , T.CREATED_AT
+        , T.UPDATED_AT
+    </sql>
+
+    <!--
+        검색 / 필터 / 정렬.
+        - 조건은 지정한 것만 AND 로 붙는다(<where> 가 첫 AND 를 정리한다).
+        - 정렬 컬럼과 방향은 ${} 로 문자열을 끼워 넣지 않는다. <choose> 로 화이트리스트 enum 을 컬럼으로 바꾼다.
+          ORDER BY 에는 #{} 바인딩을 쓸 수 없어서(값이 아니라 식별자다) ${} 를 쓰고 싶어지는 자리이며,
+          그게 SQL injection 이 나는 전형적인 지점이다.
+        - 같은 정렬 값끼리의 순서가 매번 바뀌지 않도록 마지막에 T.ID 를 붙인다 (Phase 4 Pagination 에서 중요해진다).
+    -->
+    <!-- 목록(search)과 개수(count)가 공유하는 FROM + WHERE. 조건을 두 벌로 쓰면 totalElements 와 목록이 어긋난다 -->
+    <sql id="searchFromWhere">
+        FROM TASKS T
+        JOIN PROJECTS P ON P.ID = T.PROJECT_ID
+        <where>
+            <if test="!admin">
+                AND (
+                    P.OWNER_ID = #{viewerId}
+                    OR EXISTS (
+                        SELECT 1 FROM PROJECT_MEMBERS M
+                        WHERE M.PROJECT_ID = P.ID AND M.USER_ID = #{viewerId}
+                    )
+                )
+            </if>
+            <if test="c.keywordPattern != null">
+                AND (T.TITLE ILIKE #{c.keywordPattern} ESCAPE '\'
+                     OR T.DESCRIPTION ILIKE #{c.keywordPattern} ESCAPE '\')
+            </if>
+            <if test="c.status != null">
+                AND T.STATUS = #{c.status}
+            </if>
+            <if test="c.priority != null">
+                AND T.PRIORITY = #{c.priority}
+            </if>
+            <if test="c.projectId != null">
+                AND T.PROJECT_ID = #{c.projectId}
+            </if>
+            <if test="c.assigneeId != null">
+                AND T.ASSIGNEE_ID = #{c.assigneeId}
+            </if>
+            <if test="c.dueFrom != null">
+                AND T.DUE_DATE &gt;= #{c.dueFrom}
+            </if>
+            <if test="c.dueTo != null">
+                AND T.DUE_DATE &lt;= #{c.dueTo}
+            </if>
+            <if test="c.createdFrom != null">
+                AND T.CREATED_AT &gt;= #{c.createdFrom}
+            </if>
+            <if test="c.createdTo != null">
+                <!-- 날짜 끝까지 포함: createdTo 다음 날 0시 미만 -->
+                AND T.CREATED_AT &lt; CAST(#{c.createdTo} AS DATE) + 1
+            </if>
+        </where>
+    </sql>
+
+    <select id="count" resultType="long">
+        SELECT COUNT(*)
+        <include refid="searchFromWhere"/>
+    </select>
+
+    <select id="search" resultType="Task">
+        SELECT <include refid="taskColumns"/>
+        <include refid="searchFromWhere"/>
+        ORDER BY
+        <choose>
+            <when test="c.sort.name() == 'UPDATED_AT'">T.UPDATED_AT</when>
+            <!-- VARCHAR 라 문자열 정렬하면 HIGH < LOW < MEDIUM 이 된다. 의미 순서로 바꾼다 -->
+            <when test="c.sort.name() == 'PRIORITY'">
+                CASE T.PRIORITY WHEN 'LOW' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'HIGH' THEN 3 END
+            </when>
+            <when test="c.sort.name() == 'DUE_DATE'">T.DUE_DATE</when>
+            <otherwise>T.CREATED_AT</otherwise>
+        </choose>
+        <choose>
+            <when test="c.direction.name() == 'ASC'">ASC</when>
+            <otherwise>DESC</otherwise>
+        </choose>
+        <!-- 마감일이 없는 Task 는 방향과 무관하게 뒤로 -->
+        <if test="c.sort.name() == 'DUE_DATE'">NULLS LAST</if>
+        , T.ID
+        <choose>
+            <when test="c.direction.name() == 'ASC'">ASC</when>
+            <otherwise>DESC</otherwise>
+        </choose>
+        LIMIT #{limit} OFFSET #{offset}
     </select>
 
     <select id="findById" resultType="Task">
-        SELECT
-            ID
-            , PROJECT_ID
-            , TITLE
-            , DESCRIPTION
-            , STATUS
-            , PRIORITY
-            , DUE_DATE
-            , CREATED_AT
-        FROM TASKS
-        WHERE ID = #{id}
+        SELECT <include refid="taskColumns"/>
+        FROM TASKS T
+        WHERE T.ID = #{id}
+    </select>
+
+    <select id="existsByProjectId" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM TASKS WHERE PROJECT_ID = #{projectId})
     </select>
 
     <insert id="insert" parameterType="Task">
         INSERT INTO TASKS (
-            PROJECT_ID, TITLE, DESCRIPTION, STATUS, PRIORITY, DUE_DATE
+            PROJECT_ID, TITLE, DESCRIPTION, STATUS, PRIORITY, DUE_DATE, ASSIGNEE_ID
         )
         VALUES (
-            #{projectId}, #{title}, #{description}, #{status}, #{priority}, #{dueDate}
+            #{projectId}, #{title}, #{description}, #{status}, #{priority}, #{dueDate}, #{assigneeId}
         )
     </insert>
 
@@ -46,7 +129,16 @@
             STATUS = #{status},
             PRIORITY = #{priority},
             DUE_DATE = #{dueDate},
-            PROJECT_ID = #{projectId}
+            PROJECT_ID = #{projectId},
+            ASSIGNEE_ID = #{assigneeId},
+            UPDATED_AT = NOW()
+        WHERE ID = #{id}
+    </update>
+
+    <update id="updateStatus">
+        UPDATE TASKS
+        SET STATUS = #{status},
+            UPDATED_AT = NOW()
         WHERE ID = #{id}
     </update>
 
@@ -54,4 +146,11 @@
         DELETE FROM TASKS
         WHERE ID = #{id}
     </delete>
+
+    <update id="clearAssignee">
+        UPDATE TASKS
+        SET ASSIGNEE_ID = NULL,
+            UPDATED_AT = NOW()
+        WHERE PROJECT_ID = #{projectId} AND ASSIGNEE_ID = #{userId}
+    </update>
 </mapper>

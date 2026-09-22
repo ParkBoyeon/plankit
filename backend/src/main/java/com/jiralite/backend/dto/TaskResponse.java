@@ -19,7 +19,9 @@ public class TaskResponse {
     private TaskStatus status;
     private Priority priority;
     private LocalDate dueDate;
+    private Long assigneeId;
     private LocalDateTime createdAt;
+    private LocalDateTime updatedAt;
 
     public static TaskResponse from (Task task) {
         return TaskResponse.builder()
@@ -30,7 +32,9 @@ public class TaskResponse {
                 .status(task.getStatus())
                 .priority(task.getPriority())
                 .dueDate(task.getDueDate())
+                .assigneeId(task.getAssigneeId())
                 .createdAt(task.getCreatedAt())
+                .updatedAt(task.getUpdatedAt())
                 .build();
     }
 }

@@ -18,6 +18,8 @@ public class ProjectResponse {
     private LocalDate startDate;
     private LocalDate endDate;
     private LocalDateTime createdAt;
+    // 멤버십이 생기면서 "내가 수정 / 삭제 / 멤버 관리를 할 수 있는가" 를 화면이 판단할 근거가 필요해졌다.
+    private Long ownerId;
 
     public static ProjectResponse from (Project project) {
         return ProjectResponse.builder()
@@ -28,6 +30,7 @@ public class ProjectResponse {
                 .startDate(project.getStartDate())
                 .endDate(project.getEndDate())
                 .createdAt(project.getCreatedAt())
+                .ownerId(project.getOwnerId())
                 .build();
     }
 }

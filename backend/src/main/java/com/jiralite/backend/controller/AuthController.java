@@ -43,7 +43,7 @@ public class AuthController {
 
                     Access Token은 응답 body의 data.accessToken으로 내려간다.
                     Refresh Token은 응답 body에 나타나지 않는다 — HttpOnly 쿠키(Set-Cookie 헤더)로만
-                    내려가며 Path=/api/auth/refresh로 스코프가 제한된다. JS로는 읽을 수 없다.
+                    내려가며 Path=/api/auth로 스코프가 제한된다. JS로는 읽을 수 없다.
                     브라우저 개발자 도구의 Application > Cookies에서 확인한다.
 
                     자격 증명이 틀리면 401을 반환하며 이때는 쿠키도 내려가지 않는다.
@@ -63,7 +63,7 @@ public class AuthController {
         ResponseCookie responseCookie = ResponseCookie.from(REFRESH_TOKEN_COOKIE, rawToken)
                 .httpOnly(true)
                 .secure(authProperties.cookie().secure())
-                .path("/api/auth/refresh")
+                .path("/api/auth")
                 .maxAge(authProperties.refreshTokenExpiration())
                 .sameSite("Lax")
                 .build();
@@ -81,15 +81,11 @@ public class AuthController {
                     성공하면 새 Access Token이 응답 body의 data.accessToken으로 내려간다. 로그인 응답과
                     같은 형태(TokenResponse)이며, 만료로 401을 받은 요청을 이 토큰으로 다시 보내면 된다.
 
-                    쿠키는 Path=/api/auth/refresh로 스코프가 제한되어 있어 브라우저는 이 경로에만 싣는다.
+                    쿠키는 Path=/api/auth로 스코프가 제한되어 있어 브라우저는 /api/auth 하위 경로에만 싣는다.
+                    일반 API(/api/projects 등)에는 실리지 않는다.
                     Swagger UI에서는 쿠키가 자동으로 실리므로 로그인 후 그대로 호출하면 된다.
                     refreshToken 입력칸은 비워 둔다 — 브라우저가 JS의 Cookie 헤더 설정을 막으므로
                     값을 넣어도 전송되지 않는다.
-
-                    브라우저가 아닌 클라이언트로 테스트할 때 주의한다. 로그인 응답의 Set-Cookie는 Path가
-                    /api/auth/refresh인데 요청 경로는 /api/auth/login이라, 이 둘이 다르면 쿠키를 버리는
-                    구현이 있다(.NET CookieContainer = PowerShell Invoke-RestMethod). 브라우저와 curl은
-                    RFC 6265를 따라 저장한다. 쿠키가 비어 보이면 서버가 아니라 클라이언트를 먼저 의심한다.
 
                     실패는 전부 401 / INVALID_REFRESH_TOKEN 하나로 합친다 — 쿠키 없음 / 해시 불일치 /
                     폐기됨 / 이미 사용됨 / 만료 다섯 가지가 같은 응답이다. 400이 아닌 이유는 "쿠키가 없다"가

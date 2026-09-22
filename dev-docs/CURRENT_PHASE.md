@@ -57,7 +57,7 @@ Authentication (인증)                    ✅ 완료 (JWT 검증 필터 4단계
   ↓
 Authorization (Role: USER / ADMIN)       ✅ 완료 (실제 요청 7항목 검증 완료)
   ↓
-Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (회전 + 재사용 탐지 완료, 5단계 로그아웃 다음)
+Refresh Token (HttpOnly Cookie) + 로그아웃   🔁 진행 중 (회전 + 재사용 탐지 완료, 5단계 로그아웃 진행 중 — 5-1 쿠키 Path 완료)
   ↓
 [Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사
 ```
@@ -2812,6 +2812,51 @@ used / revoked   → family 무효화 (보통 0 행, race 면 1 행)
 ```
 
 구현 중 확인할 것은 각 결정의 "대가 / 확인할 것" 과 "구현 시 함께 고칠 것" 에 적어두었다 — 쿠키 생성 추출(발급·삭제 `Path` 일치), 옛 `Path` 쿠키 수동 삭제, `Path` 변경 후 refresh 회귀, 던지지 않는 조회, `SecurityConfig` CSRF 주석.
+
+### 완료 — 5-1 쿠키 `Path` 를 `/api/auth` 로 (2026-09-22)
+
+`AuthController.addRefreshTokenCookie` 의 `.path("/api/auth/refresh")` → `.path("/api/auth")` 한 줄. 로그아웃 엔드포인트는 아직 없다.
+
+**왜 로그아웃보다 먼저인가.** `Path` 를 바꾸지 않은 채 로그아웃을 만들면 쿠키가 안 실려도 "무효화할 대상 없음" 으로 200 이 나온다(1번 멱등 결정). **쿠키 누락이 겉보기 성공으로 숨는 조합**이라 쿠키 경로를 먼저 따로 검증했다. 2단계를 3단계보다 먼저 끝낸 것과 같은 기준.
+
+쿠키 생성 추출은 하지 않았다. 사용처가 둘(발급·삭제)이 되는 5-2 가 추출할 자리다 (1521줄 기준).
+
+**검증 (사용자 확인)** — 옛 쿠키(`Path=/api/auth/refresh`) 수동 삭제 → 로그인 → `POST /api/auth/refresh` **200.**
+
+#### 짚은 것 — 옛 쿠키를 안 지우면 4단계 탐지가 사용자를 튕긴다
+
+쿠키의 정체성은 **이름 + `Domain` + `Path`** 다. 새 `Path` 로 발급해도 옛 쿠키를 덮지 않고 공존한다.
+
+```
+재로그인        새 쿠키(Path=/api/auth) 추가 → 옛 쿠키와 공존
+1회차 refresh  둘 다 실림. 더 긴 Path(옛 쿠키)가 앞 (RFC 6265 권고, Chrome 동작)
+                @CookieValue 는 첫 값을 읽음 → 옛 family 를 회전
+                응답 Set-Cookie(Path=/api/auth)는 새 쿠키를 덮음. 옛 쿠키는 남고 값은 used
+2회차 refresh  또 옛 쿠키가 앞 → already used → revokeFamily → 401
+```
+
+버그 없이도 두 번째 refresh 에서 튕긴다. 개발 환경이라 수동 삭제로 충분하다.
+
+**운영 중이었다면** — 운영자는 사용자 브라우저의 쿠키를 직접 지울 수 없고(`HttpOnly` 라 프론트 JS 도 불가) **서버 응답 헤더로만** 정리할 수 있다.
+
+- DB 에서 옛 토큰을 전부 revoke 해도 해결되지 않는다. 죽은 옛 쿠키가 계속 앞에 실려 401 이 된다 — **원인이 서버 상태가 아니라 클라이언트의 쿠키 중복**이기 때문이다
+- 옛 쿠키 삭제 헤더(`Path=/api/auth/refresh; Max-Age=0`)를 로그인·refresh 응답에 함께 보내고 만료 기간(14일) 이상 유지 후 제거
+- 쿠키 이름 변경(`refreshToken_v2`) — 옛 쿠키는 읽히지 않고 만료로 사라진다. 대가는 전원 1회 재로그인. 실무에서는 이름 변경 + 옛 쿠키 삭제를 함께 쓰는 경우가 많다
+- `Clear-Site-Data: "cookies"` 는 모든 쿠키를 지우는 비상 수단
+- **쿠키의 식별 속성(이름·`Path`·`Domain`) 변경은 배포 한 번으로 끝나지 않는다.** DB 스키마 변경처럼 전환 기간과 정리 단계가 필요하다. 이번에는 도입하지 않는다
+
+#### 부수 효과 (미검증) — PowerShell 에서 쿠키가 버려지던 문제
+
+.NET `CookieContainer`(`Invoke-RestMethod`)는 요청 경로가 `Path` 로 시작하지 않는 쿠키를 버린다. 전에는 `/api/auth/login` 응답의 `Path=/api/auth/refresh` 가 버려졌으나, 이제 `/api/auth` 는 `/api/auth/login` 의 접두사라 받아들여질 것이다. **직접 확인하지는 않았다.**
+
+#### 정리 — Swagger 설명 (5-1)
+
+로그인·refresh 설명의 `Path=/api/auth/refresh` 를 `Path=/api/auth` 로 고치고, refresh 설명에 "일반 API(`/api/projects` 등)에는 실리지 않는다"를 넣었다. 위 .NET 주의 문단은 걷어냈다.
+
+#### 남은 것
+
+- `SecurityConfig.java` CSRF 주석 근거 1번("쿠키가 실리는 경로가 `Path=/api/auth/refresh` 하나뿐")이 이제 틀린 문장이다 — 2번 결정의 "구현 시 함께 고칠 것". 5-2 에서 `permitAll` 추가와 함께 고친다
+- 다음: **5-2 로그아웃 엔드포인트**
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 

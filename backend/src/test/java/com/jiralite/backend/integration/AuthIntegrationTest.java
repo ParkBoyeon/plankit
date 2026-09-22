@@ -62,6 +62,25 @@ class AuthIntegrationTest extends IntegrationTestSupport {
     }
 
     @Test
+    @DisplayName("GET /api/users/me 는 토큰 사용자의 정보를 주고, 비밀번호는 담지 않는다. 토큰 없으면 401")
+    void me() throws Exception {
+        TestUser user = newUser();
+
+        MvcResult result = send(user, get("/api/users/me"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(user.id()))
+                .andExpect(jsonPath("$.data.loginId").value(user.loginId()))
+                .andExpect(jsonPath("$.data.role").value("USER"))
+                .andReturn();
+        assertThat(result.getResponse().getContentAsString()).doesNotContain("password");
+
+        jdbc.update("UPDATE users SET role = 'ADMIN' WHERE id = ?", user.id());
+        send(user, get("/api/users/me")).andExpect(jsonPath("$.data.role").value("ADMIN"));
+
+        mvc.perform(get("/api/users/me")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
     @DisplayName("USER 는 관리자 API 에서 403, ADMIN 은 200 — 승격이 재로그인 없이 즉시 반영된다")
     void adminApi_roleCheck() throws Exception {
         TestUser user = newUser();

@@ -5,6 +5,7 @@ import com.jiralite.backend.domain.UserRole;
 import com.jiralite.backend.dto.*;
 import com.jiralite.backend.exception.InvalidCredentialsException;
 import com.jiralite.backend.exception.LoginIdAlreadyExistsException;
+import com.jiralite.backend.exception.UserNotFoundException;
 import com.jiralite.backend.mapper.UserMapper;
 import com.jiralite.backend.security.AuthUser;
 import com.jiralite.backend.security.JwtTokenProvider;
@@ -128,6 +129,19 @@ public class UserService {
         return userMapper.findAll().stream()
                 .map(UserResponse::from)
                 .toList();
+    }
+
+    /**
+     * 인증된 사용자 자신의 정보. Access Token 에는 id 만 있고 role 은 매 요청 DB 에서 읽으므로,
+     * 화면이 아이디 / 이름 / role 을 알려면 이 조회가 필요하다.
+     * JWT 필터가 이미 사용자 존재를 확인했지만, 그 사이 삭제된 경우를 위해 null 을 검사한다.
+     */
+    public UserResponse findMe(Long id) {
+        User user = userMapper.findProfileById(id);
+        if (user == null) {
+            throw new UserNotFoundException("id=" + id);
+        }
+        return UserResponse.from(user);
     }
 
     public TokenResult reissue(String rawToken) {

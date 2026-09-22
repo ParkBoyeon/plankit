@@ -48,7 +48,71 @@ Phase 1 — Backend 기반 (완료, 2026-08-14 전환)
 3. Docker — Frontend / Backend / PostgreSQL 한 번에 실행     ⏳  (사용자)
 ```
 
+추가 작업 — 프론트 인증 / 미적용 기능 화면 (2026-09-22, 사용자 요청, Claude Code 구현) ✅ — 아래 "프론트 — 로그인과 백엔드 기능 화면" 참조.
+
 ## Phase 4 기록
+
+### 프론트 — 로그인과 백엔드 기능 화면 (2026-09-22)
+
+**발견한 문제.** Docker 전에 화면으로 기능을 검증하려 하자, 프론트에 로그인 화면도 `Authorization` 헤더도 없어 **Phase 2 이후 모든 화면이 401 로 실패하고 있었다.** 화면은 Phase 1(인증 없음) 그대로였다. 사용자 요청으로 로그인 화면과, 백엔드에 있지만 화면에 없던 기능을 Claude Code 가 구현했다(Frontend 는 CLAUDE.md 상 Claude 가 구현해도 되는 영역).
+
+범위 — 로드맵 Part A 의 "Backend 를 검증할 수 있는 최소한의 화면". Kanban DnD / Dashboard 고도화 등 Part B 기능은 넣지 않았다. **예외: refresh 자동 갱신** — 설계에서 "프론트의 동시 갱신 문제는 Part B" 로 미뤄둔 항목이지만, 백엔드에 이미 있는 기능을 화면에 붙이라는 요청 범위에 포함해 구현했다.
+
+**백엔드 추가 — `GET /api/users/me` (사용자 결정)**
+
+Access Token 에는 id 만 있고 role 은 매 요청 DB 에서 읽으므로(Phase 2 결정), 화면이 아이디 / 이름 / ADMIN 여부를 알 방법이 없었다. 로그인 설계에서 "내 정보 API 는 필요해지는 시점에 추가한다" 고 미뤄둔 것이 이 시점이다. 토큰에 role 을 넣는 대신 조회 API 를 두어 "토큰 무효화 문제를 만들지 않는다" 는 기존 결정을 유지했다.
+
+- **`UserMapper.findById` 를 넓히지 않고 `findProfileById` 를 따로 뒀다.** 통합 테스트가 `/me` 의 `loginId` 가 null 인 것을 잡았다 — `findById` 는 JWT 필터가 매 요청 부르는 쿼리라 `ID, ROLE` 만 조회하도록 좁혀져 있었다. 넓히면 모든 요청의 비용이 는다
+- 통합 테스트 1개 추가 (51개): 내 정보 / 비밀번호 미포함 / 승격이 재로그인 없이 반영 / 토큰 없음 401
+
+**프론트 설계**
+
+- **Access Token 은 메모리에만** (`lib/api.ts`) — 설계의 "응답 body → 프론트 메모리" 를 따른다. localStorage 에 두지 않는다(XSS 로 읽힌다). 새로고침하면 사라지므로 **앱 시작 시 refresh 쿠키로 세션을 복구**한다(`auth.bootstrap`, 라우터 가드 첫 이동)
+- **`withCredentials: true`** — 5173 → 8092 는 Origin 이 달라 켜지 않으면 refresh 쿠키가 저장도 전송도 안 된다
+- **401 → refresh → 한 번 재시도, refresh 는 single-flight.** 동시에 401 을 받은 요청들이 각자 refresh 하면 회전 때문에 두 번째 호출이 소진된 토큰을 내밀어 **재사용 탐지가 발동하고 로그인이 끊긴다.** 진행 중인 refresh 가 있으면 그 결과를 함께 기다린다. 한계: 탭 사이에는 묶이지 않는다
+- **`/auth/*` 의 401 은 재시도하지 않는다** — 로그인 401 은 비밀번호 오류이지 토큰 만료가 아니다. 제외하지 않으면 틀린 비밀번호로 로그인할 때 남아 있던 쿠키로 갱신을 시도한다
+- refresh 까지 실패하면 store 를 비우고 `/login?expired=1` 로. 로그아웃 시에도 다른 사용자의 데이터가 남지 않게 store 를 비운다
+- 라우터 가드 / 메뉴 숨김 / 버튼 숨김은 UX 장치다. 권한 판단은 서버가 매 요청 다시 한다
+- 로그인 후 redirect 는 앱 내부 경로(`/` 시작, `//` 제외)만 허용 — 외부 주소로 튕기는 open redirect 방지
+
+**화면**
+
+```text
+로그인 / 회원가입 (/login)      사이드바 없음, 검증 실패는 필드별 문구, 세션 만료 안내
+사이드바                        이름 / 아이디 / ADMIN 배지, 로그아웃, 관리자 메뉴(ADMIN 만). Settings 링크 제거(route 주석 상태)
+Projects                        소유 / 참여 배지, 수정·삭제는 소유자·ADMIN 만, 멤버 모달(목록 / 아이디로 추가 / 제거), 오류 표시
+Kanban                          담당자 지정(선택 프로젝트의 참여자만), 카드에 담당자, 프로젝트도 함께 로드("알 수 없음" 버그 수정),
+                                프로젝트가 없으면 추가 버튼 비활성, 상태 이동은 PATCH
+Task 검색 (/tasks/search, 신규)  keyword / 필터 6종 / 정렬 4종 / 방향 / 페이지 크기 / 이전·다음 / 전체 건수
+사용자 (관리자) (/admin/users)   GET /api/admin/users 목록
+Dashboard / Calendar            스스로 데이터를 불러오게 수정(다른 화면을 먼저 거치지 않으면 0 이던 버그),
+                                전체 개수는 totalElements, 마감일 없는 Task 는 마감 예정 / 달력에서 제외
+```
+
+**검증 (2026-09-22, 실제 브라우저 — Playwright + 설치된 Chrome, 사용자 두 명 A / B)** — 37 / 37 통과
+
+```text
+비로그인 → /login?redirect=/projects, 로그인 후 그 경로로
+틀린 비밀번호 → 문구, refresh 호출 0회 / 회원가입 검증 실패 → 필드별 문구
+refresh 쿠키 HttpOnly 로 저장 / 프로젝트 생성 → 소유 배지, DB 소유자 = A
+멤버 추가(없는 아이디 오류) → B 가 멤버로 / Task 생성 담당자 B → 카드 · DB 반영 / DOING 이동(PATCH 200)
+B 화면: 참여 배지, 수정·삭제 버튼 없음, 멤버 모달은 안내만, Kanban 에 A 의 Task
+검색: keyword(대소문자 무시, 설명) / status 필터 결과 없음 / 담당자 필터 1건
+동시 401 두 건(강제) → refresh 1회(single-flight) → 재시도로 화면 정상
+새로고침 → 로그인 유지 / USER 의 /admin/users → / / ADMIN 승격 → 배지 · 메뉴 · 사용자 목록
+멤버 제거 → DB 담당 해제, B 목록에서 사라짐
+B 의 refresh 토큰을 DB 에서 무효화 + 401 유도 → /login?expired=1 + 안내
+로그아웃 → 쿠키 삭제, 보호 화면 → /login / 브라우저 JS 예외 0 / CORS 오류 0
+```
+
+검증 스크립트의 첫 항목이 처음에 실패했는데 **검사가 틀렸다** — vue-router 는 `redirect=/projects` 로 `/` 를 인코딩하지 않는데 `%2F` 를 기대했다. 동작은 정상이었고(바로 다음 항목 "로그인 후 redirect 경로로 이동" 통과) 검사를 고쳐 재실행했다.
+
+**레이아웃** — `App.vue` 의 본문 좌우 여백(`pl-80 pr-80`, 각 320px)이 1280px 화면에서 본문을 약 400px 로 만든다. 전역 레이아웃은 기존 설계라 두고, Task 검색만 필터 2열 + 표 가로 스크롤로 맞췄다(1280 / 1920 스크린샷 확인). 다른 화면(Kanban 카드 폭 등)도 같은 이유로 좁다 — 레이아웃 조정은 Part B(UX 개선) 범위로 둔다.
+
+**검증 중 발견 — 미수정 (백엔드)**
+
+- 소속 Task 가 있는 Project 를 삭제하면 `tasks.project_id` FK 에 걸려 `DataIntegrityViolationException` → catch-all **500 "서버 오류"** 가 된다. Swagger 설명에는 "FK 제약에 걸린다" 고만 되어 있다. 409(예: `PROJECT_HAS_TASKS`)로 바꿀지, Task 를 함께 지울지는 결정이 필요하다
+- 개발 DB 에 테스트 계정이 남는다 — E2E 실행마다 `e2ea…` / `e2eb…` 2개, 그중 `e2ea…` 는 ADMIN 으로 승격된다
 
 ### 완료 — 1. Pagination (2026-09-22)
 

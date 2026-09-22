@@ -74,10 +74,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useTaskStore } from '@/stores/task'
 
 const taskStore = useTaskStore()
+
+// 다른 화면을 먼저 거치지 않아도 보이도록 직접 불러온다
+onMounted(() => taskStore.fetchTasks())
 
 const weekDays = ['일', '월', '화', '수', '목', '금', '토']
 
@@ -165,6 +168,7 @@ const calendarCells = computed(() => {
 const tasksByDate = computed(() => {
   const map: Record<string, typeof taskStore.tasks> = {}
   for (const task of taskStore.tasks) {
+    if (!task.dueDate) continue // 마감일 없는 Task 는 달력에 놓을 자리가 없다
     const list = map[task.dueDate] ?? (map[task.dueDate] = [])
     list.push(task)
   }

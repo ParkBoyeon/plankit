@@ -43,7 +43,7 @@ Phase 1 — Backend 기반 (완료, 2026-08-14 전환)
 ```text
 1. Pagination — GET /api/projects, GET /api/tasks          ✅  (Claude Code, 2026-09-22)
   ↓
-2. Integration Test (Testcontainers)                        ✅  (Claude Code, 2026-09-22) — 50개 통과
+2. Integration Test (Testcontainers)                        ✅  (Claude Code, 2026-09-22) — 50개로 시작, 현재 54개 통과
   ↓
 3. Docker — Frontend / Backend / PostgreSQL 한 번에 실행     ⏳  (사용자)
 ```
@@ -1680,7 +1680,7 @@ ADMIN → 관리자 기능 접근 가능          ✅  이번에
     - refresh 자체는 피해가 제한적이다. **새 Access Token은 응답 body로 나가고 CORS가 다른 Origin의 응답 읽기를 막는다.** 공격자가 할 수 있는 건 강제 회전 정도다
     - **로그아웃은 다르다.** CSRF로 호출되면 강제 로그아웃이라는 실제 피해가 있다. `SameSite` + `Path`로 어디까지 막히고 무엇이 남는지 구현 시점에 정리한다
 - **만료된 행 정리(스케줄러)는 범위 밖.** TODO
-- **프론트의 동시 갱신 문제는 인지하되 이번 범위 밖.** 여러 요청이 동시에 401을 받으면 refresh를 동시에 여러 번 호출하고, 회전 때문에 서로를 무효화한다. 프론트에서 refresh 호출을 하나로 묶어야 한다 (Part B)
+- **프론트의 동시 갱신 문제는 인지하되 이번 범위 밖.** 여러 요청이 동시에 401을 받으면 refresh를 동시에 여러 번 호출하고, 회전 때문에 서로를 무효화한다. 프론트에서 refresh 호출을 하나로 묶어야 한다 (Part B) → **2026-09-22 Phase 4 프론트 작업에서 구현(single-flight). "프론트 — 로그인과 백엔드 기능 화면" 참조**
 
 ### 완료 — Refresh Token 1단계 (V4 Migration, 2026-09-01)
 
@@ -3331,7 +3331,7 @@ DB
 5  로그아웃 (무효화 + 쿠키 삭제)              ✅  5-1 Path / 5-2-A 뼈대 / 5-2-B DB 무효화
 ```
 
-**`Refresh Token (HttpOnly Cookie) + 로그아웃` 항목이 완료됐다.** 설계에서 범위 밖으로 둔 것은 그대로 남는다 — 만료 행 정리 스케줄러(TODO), 프론트의 동시 갱신 묶기(Part B), 부분 유니크 인덱스로 "family 당 living 하나" 불변식을 DB 가 강제하는 것(도입하지 않음).
+**`Refresh Token (HttpOnly Cookie) + 로그아웃` 항목이 완료됐다.** 설계에서 범위 밖으로 둔 것은 그대로 남는다 — 만료 행 정리 스케줄러(TODO), 프론트의 동시 갱신 묶기(Part B → 2026-09-22 Phase 4 에서 구현), 부분 유니크 인덱스로 "family 당 living 하나" 불변식을 DB 가 강제하는 것(도입하지 않음).
 
 Phase 2 는 끝나지 않았다. 다음 항목은 `[Phase 2-A] projects.owner_id (V5 Migration) + Ownership 검사` 다. → **완료. 아래 참조.**
 
@@ -3403,7 +3403,7 @@ ADMIN                         → 관리자 기능 접근 가능 ✅ (Authorizat
 
 `남은 작업` 의 모든 항목이 ✅ 다. **Phase 2 는 완료 조건을 충족했다고 판단한다.** Phase 전환(Phase 3 — Task 핵심 CRUD / Search / Filter / Sort)은 **사용자 승인 후**에 한다.
 
-범위 밖으로 남긴 것 — 만료 refresh 행 정리 스케줄러(TODO), 프론트 동시 갱신 묶기(Part B). 이 검증들은 curl 로 한 것이며, 테스트 코드로 고정하는 것(§3.1 "401 / 403 / Ownership 위반 / ADMIN 접근을 각각 테스트로 고정")은 Phase 4 Integration Test / Testcontainers 범위다.
+범위 밖으로 남긴 것 — 만료 refresh 행 정리 스케줄러(TODO), 프론트 동시 갱신 묶기(Part B → 2026-09-22 Phase 4 에서 구현). 이 검증들은 curl 로 한 것이며, 테스트 코드로 고정하는 것(§3.1 "401 / 403 / Ownership 위반 / ADMIN 접근을 각각 테스트로 고정")은 Phase 4 Integration Test / Testcontainers 범위다.
 
 ### 해결 — 평문 비밀번호가 로그에 남던 문제
 

@@ -1,0 +1,24 @@
+# 이미지 빌드 컨텍스트에서 제외한다.
+# 이미지 안에서 npm ci → npm run build-only 로 새로 빌드하므로 로컬 산출물 / 캐시는 필요 없다.
+
+# 의존성 — 윈도우에서 설치된 네이티브 바이너리가 리눅스 컨테이너에 섞이면 깨진다. 크기도 크다.
+node_modules/
+
+# 빌드 산출물 — 이미지 안에서 새로 만든다. 로컬 dist 가 섞이면 무엇이 들어갔는지 알 수 없다.
+dist/
+
+# 정적 mockup — 빌드 대상이 아니다(.gitignore 에도 있다)
+goal/
+
+# 캐시 / IDE / OS
+.eslintcache
+.vscode/
+.idea/
+.DS_Store
+
+# 이미지와 무관한 파일
+Dockerfile
+.dockerignore
+.git/
+.gitignore
+*.log

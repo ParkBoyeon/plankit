@@ -1,0 +1,29 @@
+# 이미지 빌드 컨텍스트에서 제외한다.
+# 이미지 안에서 ./gradlew bootJar 로 새로 빌드하므로 로컬 빌드 산출물 / 캐시는 필요 없다.
+
+# Gradle 산출물 / 캐시 — 로컬(Windows) 빌드 결과가 섞이면 안 되고, 크기도 크다
+build/
+.gradle/
+**/build/
+
+# 테스트 — 이미지 빌드에서 테스트를 돌리지 않는다(Testcontainers 는 docker build 안에서 돌 수 없다).
+# 테스트 코드만 바뀌었을 때 이미지 캐시가 깨지지 않게 컨텍스트에서도 뺀다.
+src/test/
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# 이미지와 무관한 파일
+HELP.md
+docker-compose.yml
+compose*.yaml
+Dockerfile
+.dockerignore
+.git/
+.gitignore
+.gitattributes
+gradlew.bat
+*.log

@@ -58,7 +58,7 @@ Git Push → Jenkins (build / test / image push / manifest commit)
 ```text
 1. 로컬 클러스터 종류        kind                              ✅ ADR 0001 (2026-09-23)
 2. 이미지 레지스트리         로컬 레지스트리 컨테이너 :5000      ✅ ADR 0001 (2026-09-23, 나중에 GHCR 로 교체 검토)
-3. 매니페스트 관리 도구      Helm / Kustomize 중 하나만 구축     ⏳ 미정
+3. 매니페스트 관리 도구      Kustomize                         ✅ ADR 0002 (2026-09-23, Helm 은 비교 학습만)
 4. Jenkins 실행 위치와 Testcontainers 를 위한 Docker 실행 방식   ⏳ 미정
 5. manifest 를 애플리케이션 저장소에 둘지 별도 저장소로 둘지     ⏳ 미정
 ```

@@ -222,11 +222,24 @@ npm run format           # prettier --write src/
 
 ```bash
 cd backend
-docker compose up -d     # starts PostgreSQL on localhost:5434
-./gradlew bootRun        # Spring Boot app on localhost:8092
+./gradlew bootRun        # Spring Boot app on localhost:8092 (DB 는 localhost:5434 — 저장소 루트의 compose 로 띄운다)
 ./gradlew test           # run backend tests (Docker 필요 — Testcontainers 가 PostgreSQL 컨테이너를 띄운다. 로컬 개발 DB 는 쓰지 않는다)
 ./gradlew test --tests "com.jiralite.backend.BackendApplicationTests"
 ```
+
+### Docker (저장소 루트)
+
+compose 파일은 **저장소 루트의 `docker-compose.yml` 하나**다 (`backend/docker-compose.yml` 은 제거됨).
+
+```bash
+docker compose up -d --build   # postgres(5434) + backend(8092)
+docker compose logs -f backend
+docker compose down            # 볼륨(jira-lite_postgres_data)은 유지된다
+```
+
+- 프로젝트 이름은 파일 상단 `name: jira-lite` 로 고정한다 — 볼륨 / 네트워크 이름이 디렉터리 이름에 끌려다니지 않게.
+- **설정은 이미지에 박지 않는다.** `application.yaml` 은 로컬 개발 기본값(`localhost:5434`)을 유지하고, 컨테이너용 값은 compose 의 `environment`(`SPRING_DATASOURCE_URL` 등)로 덮어쓴다. 컨테이너끼리는 서비스 이름과 원래 포트(`postgres:5432`)로 통신한다.
+- `depends_on` 은 "컨테이너 시작"까지만 보장하므로 postgres 의 `healthcheck` + `condition: service_healthy` 로 기다린다.
 
 ---
 
@@ -257,7 +270,7 @@ docker compose up -d     # starts PostgreSQL on localhost:5434
 * Stores는 공유 axios client인 `src/lib/api.ts`를 통해 backend REST API를 호출한다.
 * 인증은 `src/lib/api.ts`가 담당한다.
     * Access Token은 메모리에만 둔다(localStorage 금지). 새로고침 시 refresh 쿠키로 복구한다.
-    * `withCredentials: true` — Origin이 달라 켜지 않으면 refresh 쿠키가 저장 / 전송되지 않는다.
+    * API 주소는 상대경로 `/api`다. dev는 Vite `server.proxy`, Docker는 nginx가 `/api`를 백엔드로 넘긴다 — 브라우저 입장에서 같은 Origin이라 CORS / `withCredentials`가 필요 없다.
     * 401이면 refresh 후 한 번 재시도한다. refresh는 single-flight로 묶는다(동시 호출은 재사용 탐지를 발동시킨다).
     * 라우터 가드 / 메뉴 숨김은 UX 장치다. 권한 판단은 항상 서버가 한다.
 * 목록 API는 `PageResponse`(`content` 등)로 감싸져 온다. 화면은 첫 페이지를 `MAX_PAGE_SIZE`(100)로 가져온다.

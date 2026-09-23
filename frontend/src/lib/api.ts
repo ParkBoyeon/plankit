@@ -1,17 +1,16 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios'
 
-const BASE_URL = 'http://localhost:8092/api'
-
 /**
- * 공유 axios client.
- *
- * withCredentials — 프론트(5173)와 백엔드(8092)는 Origin 이 달라서, 켜지 않으면 브라우저가
- * 로그인 응답의 refresh 쿠키를 저장하지도, refresh / logout 요청에 싣지도 않는다.
- * (서버 CORS 는 allowCredentials(true) + 명시된 Origin 이라 허용된다)
+ * 상대경로 — 브라우저 입장에서 API 는 화면과 같은 Origin 이다.
+ * dev 는 Vite `server.proxy`, Docker 는 nginx 가 `/api` 를 백엔드로 넘긴다.
+ * 같은 Origin 이라 CORS 가 필요 없고, refresh 쿠키도 withCredentials 없이 저장 / 전송된다.
+ * (Vite 환경변수로 주소를 넣으면 빌드 시점에 박혀서 환경마다 이미지를 다시 빌드해야 한다)
  */
+const BASE_URL = '/api'
+
+/** 공유 axios client. */
 const api = axios.create({
   baseURL: BASE_URL,
-  withCredentials: true,
 })
 
 /**
@@ -61,7 +60,7 @@ export function getAccessToken() {
 }
 
 // refresh 전용 client — api 의 401 인터셉터를 타지 않게 분리한다(refresh 실패가 다시 refresh 를 부르는 루프 방지)
-const authClient = axios.create({ baseURL: BASE_URL, withCredentials: true })
+const authClient = axios.create({ baseURL: BASE_URL })
 
 /**
  * refresh 는 동시에 한 번만 보낸다(single-flight).

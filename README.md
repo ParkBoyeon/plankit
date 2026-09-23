@@ -82,8 +82,10 @@ npm run dev               # http://localhost:5173
 **Backend**
 
 ```bash
+docker compose up -d       # 저장소 루트에서 — PostgreSQL(5434) + Backend(8092)
+
+# 백엔드를 로컬에서 직접 띄우려면 (DB 는 위 compose 의 postgres 를 쓴다)
 cd backend
-docker compose up -d      # PostgreSQL 실행 (localhost:5434)
 ./gradlew bootRun          # Spring Boot 실행 (localhost:8092), Flyway 가 migration 을 적용한다
 ./gradlew test             # Integration Test — Docker 필요(Testcontainers 가 테스트용 PostgreSQL 을 띄운다)
 ```

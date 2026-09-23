@@ -1,0 +1,30 @@
+# kind 클러스터 정의 (ADR 0001)
+#
+# 생성:  kind create cluster --config k8s/kind-cluster.yaml
+# 삭제:  kind delete cluster --name jira-lite
+#
+# 여기 있는 값 중 extraPortMappings 는 클러스터 생성 시점에 박힌다 — 나중에 바꾸려면
+# 클러스터를 다시 만들어야 한다.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: jira-lite
+
+nodes:
+  # 노드 1개. Phase 5 는 단일 서비스 배포이고, Rolling Update / Pod 복구는
+  # replicas 를 늘리면 단일 노드에서 검증된다. 노드가 여러 개라서 배우는 것은 §3.6 범위.
+  - role: control-plane
+    extraPortMappings:
+      # 노드는 Docker 컨테이너라 NodePort 를 열어도 호스트(Windows)에서는 보이지 않는다.
+      # 30080(NodePort) → 8080(호스트). 8080 은 Compose 환경(3000 / 8092 / 5434)과 겹치지 않아
+      # 로컬 Compose 를 끄지 않고 나란히 비교할 수 있다.
+      - containerPort: 30080
+        hostPort: 8080
+        protocol: TCP
+
+# 노드의 containerd 가 레지스트리별 설정 디렉터리를 읽게 한다.
+# 클러스터 생성 후 /etc/containerd/certs.d/localhost:5000/hosts.toml 을 넣어
+# localhost:5000 요청을 레지스트리 컨테이너(kind-registry:5000)로 보낸다.
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"

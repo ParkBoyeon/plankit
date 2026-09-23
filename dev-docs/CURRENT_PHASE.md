@@ -56,17 +56,19 @@ Git Push → Jenkins (build / test / image push / manifest commit)
 이 Phase 의 첫 작업은 구현이 아니라 아래 5개의 결정이다. 각각 선택 이유를 ADR 로 남긴다.
 
 ```text
-1. 로컬 클러스터 종류        kind / minikube / k3s 등          ⏳ 미정
-2. 이미지 레지스트리                                            ⏳ 미정
+1. 로컬 클러스터 종류        kind                              ✅ ADR 0001 (2026-09-23)
+2. 이미지 레지스트리         로컬 레지스트리 컨테이너 :5000      ✅ ADR 0001 (2026-09-23, 나중에 GHCR 로 교체 검토)
 3. 매니페스트 관리 도구      Helm / Kustomize 중 하나만 구축     ⏳ 미정
 4. Jenkins 실행 위치와 Testcontainers 를 위한 Docker 실행 방식   ⏳ 미정
 5. manifest 를 애플리케이션 저장소에 둘지 별도 저장소로 둘지     ⏳ 미정
 ```
 
+ADR 은 `dev-docs/adr/` 에 둔다 (로드맵이 레지스트리 / Helm·Kustomize / Broker 선택 등에서 ADR 을 반복 요구한다).
+
 ## 남은 작업
 
 ```text
-0. 위 5개 결정 + ADR                                           ⏳
+0. 위 5개 결정 + ADR                                           🔄 1·2 완료, 3~5 미정
   ↓
 1. Kubernetes — Deployment / Service / ConfigMap / Secret / Probe  ⏳
   ↓
@@ -84,6 +86,30 @@ HPA / 다중 서비스 Ingress 라우팅 / Resource Limit 튜닝
 ```
 
 로컬 개발 환경은 계속 Docker Compose 로 띄운다(Phase 4). Kubernetes 는 배포 대상이다.
+
+## Phase 5 기록
+
+### 완료 — 0-1. 클러스터 / 레지스트리 결정과 구축 (2026-09-23)
+
+결정과 근거는 **ADR 0001** (`dev-docs/adr/0001-local-k8s-cluster.md`). 요지는 "무엇이 가장 쉬운가" 가 아니라 **"레지스트리를 건너뛰는 편한 길을 얼마나 차단하는가"** 로 골랐다는 것이다 — Docker Desktop 내장 Kubernetes 는 Docker 데몬을 공유해서 Jenkins 의 push 가 실패해도 Pod 가 뜬다. 조용히 성공하는 것이 문제다.
+
+- kind v0.33.0 (winget). 노드 이미지 v1.37.0, 노드 1개
+- `k8s/kind-cluster.yaml` — extraPortMappings 30080 → 호스트 8080, containerd `config_path`
+- `k8s/kind-up.sh` — 레지스트리 기동 / 클러스터 생성 / hosts.toml / 네트워크 연결 / ConfigMap 을 전부 담았다. **클러스터를 자주 재생성할 것이므로**(Drift / Self-Heal / Rollback 검증) 손으로 하는 단계를 남기지 않는다
+
+**검증 (2026-09-23)**
+
+```text
+kubectl get nodes                 jira-lite-control-plane Ready (v1.37.0), context kind-jira-lite
+레지스트리 경유 확인
+  push localhost:5000/registry-check:v1 → 레지스트리 카탈로그에 실제로 존재
+  로컬 Docker 에서 그 이미지를 삭제한 뒤 Pod 기동
+  → 이벤트 "Pulling image localhost:5000/..." / "Successfully pulled" ← 편한 길이 막혔다는 증거
+extraPortMappings                 NodePort 30080 서비스 → curl localhost:8080 200 (nginx)
+Compose 와 공존                    3000 / 8092 / 5434 (Compose)와 8080 (kind)이 동시에 살아 있다
+```
+
+**검증 후 정리** — 테스트 Pod / Service 는 삭제했다. 레지스트리의 `registry-check:v1` 은 남아 있다(registry:2 는 기본적으로 삭제 API 가 비활성이라 404). 다음 이미지를 넣을 때 함께 정리한다.
 
 추가 작업 — 프론트 인증 / 미적용 기능 화면 (2026-09-22, 사용자 요청, Claude Code 구현) ✅ — 아래 "프론트 — 로그인과 백엔드 기능 화면" 참조.
 

@@ -22,33 +22,68 @@ Jira Lite
 Part A — 핵심 Backend
 
 현재 Phase:
-Phase 4 — Pagination / Test / Docker
+Phase 5 — CI/CD (Jenkins / Kubernetes / Argo CD)
 
 이전 Phase:
+Phase 4 — Pagination / Test / Docker (완료, 2026-09-23 전환)
 Phase 3 — Task 핵심 CRUD / Search / Filter / Sort (완료, 2026-09-22 전환)
 Phase 2 — 인증 / 인가 (완료, 2026-09-22 전환)
 Phase 1 — Backend 기반 (완료, 2026-08-14 전환)
 ```
 
-**2026-09-22 Phase 3 → Phase 4 전환 (사용자 승인).** 분담 — Pagination / Integration Test 는 Claude Code 가 구현, Docker 는 사용자.
+**2026-09-23 Phase 4 → Phase 5 전환 (사용자 승인).** Part A 의 마지막 Phase다.
 
 ## 현재 목표
 
-> 목록 API 의 최종 모양(Pagination)을 확정하고, 지금까지 수동으로 검증한 인증 / 인가 / Ownership / 검색 / Transaction 을 Testcontainers 기반 Integration Test 로 고정하며, 전체 환경을 Docker Compose 한 번으로 띄운다.
+> Push 한 번으로 build → test → 이미지 → manifest 갱신까지 자동으로 이어지고, Argo CD 가 그 manifest 를 Kubernetes 에 sync 해서 배포가 끝나게 한다. **배포 상태는 항상 Git 에서 확인할 수 있어야 한다.**
 
-(`PROJECT_ROADMAP.md` §4-A Phase 4)
+(`PROJECT_ROADMAP.md` §4-A Phase 5)
+
+```text
+Git Push → Jenkins (build / test / image push / manifest commit)
+                                 ↓
+                         Git Repository (manifest)
+                                 ↓
+                         Argo CD (감지 → sync)
+                                 ↓
+                         Kubernetes → Smoke Test
+```
+
+**CI 와 CD 를 분리한다. Jenkins 가 클러스터에 직접 `kubectl apply` 하지 않는다.**
+
+## 먼저 정해야 할 것 (로드맵이 "도달하기 전에 확정하지 않는다" 로 미뤄둔 항목)
+
+이 Phase 의 첫 작업은 구현이 아니라 아래 5개의 결정이다. 각각 선택 이유를 ADR 로 남긴다.
+
+```text
+1. 로컬 클러스터 종류        kind / minikube / k3s 등          ⏳ 미정
+2. 이미지 레지스트리                                            ⏳ 미정
+3. 매니페스트 관리 도구      Helm / Kustomize 중 하나만 구축     ⏳ 미정
+4. Jenkins 실행 위치와 Testcontainers 를 위한 Docker 실행 방식   ⏳ 미정
+5. manifest 를 애플리케이션 저장소에 둘지 별도 저장소로 둘지     ⏳ 미정
+```
 
 ## 남은 작업
 
 ```text
-1. Pagination — GET /api/projects, GET /api/tasks          ✅  (Claude Code, 2026-09-22)
+0. 위 5개 결정 + ADR                                           ⏳
   ↓
-2. Integration Test (Testcontainers)                        ✅  (Claude Code, 2026-09-22) — 50개로 시작, 현재 54개 통과
+1. Kubernetes — Deployment / Service / ConfigMap / Secret / Probe  ⏳
   ↓
-3. Docker — Frontend / Backend / PostgreSQL 한 번에 실행     ✅  (Step 1 사용자 요청 → Claude Code, 2026-09-23)
+2. Argo CD — Application 등록, Sync / Self-Heal / Drift 감지       ⏳
+  ↓
+3. Jenkins — Jenkinsfile (build / test / image push / manifest commit)  ⏳
+  ↓
+4. 검증 — PR 검증, 무개입 배포, Drift 되돌림, Git revert 롤백, Pod 강제 종료 복구  ⏳
 ```
 
-**Phase 4 의 작업은 모두 완료되었다 (2026-09-23).** Phase 전환은 사용자 승인 후. → "완료 판단 — Phase 4" 참조.
+**이 Phase 에서 하지 않는 것** (§3.6 — 서비스가 여러 개가 된 뒤의 범위)
+
+```text
+HPA / 다중 서비스 Ingress 라우팅 / Resource Limit 튜닝
+```
+
+로컬 개발 환경은 계속 Docker Compose 로 띄운다(Phase 4). Kubernetes 는 배포 대상이다.
 
 추가 작업 — 프론트 인증 / 미적용 기능 화면 (2026-09-22, 사용자 요청, Claude Code 구현) ✅ — 아래 "프론트 — 로그인과 백엔드 기능 화면" 참조.
 
@@ -3944,13 +3979,14 @@ Backend 기반          ✅ 완료
   ↓
 Task 핵심 CRUD / Search / Filter / Sort   ✅ 완료 (2026-09-22)
   ↓
-Pagination                                ← 현재 Phase (Phase 4)
+Pagination                                ✅ 완료 (2026-09-22)
   ↓
-Integration Test / Testcontainers         ← 현재 Phase (Phase 4)
+Integration Test / Testcontainers         ✅ 완료 (2026-09-22)
   ↓
-Docker                                    ← 현재 Phase (Phase 4)
+Docker                                    ✅ 완료 (2026-09-23)
   ↓
-CI/CD (Jenkins / Kubernetes / Argo CD)    ← 2026-09-22 로드맵 변경 (§2 조정 기록)
+CI/CD (Jenkins / Kubernetes / Argo CD)    ← 현재 Phase (Phase 5, Part A 의 마지막)
+                                             2026-09-22 로드맵 변경 (§2 조정 기록)
 ```
 
 ## Part A 완료 조건
@@ -3991,8 +4027,9 @@ Part A 완료 후 → Feature Flag Platform
 - Message Broker
 - Distributed Lock
 - API Gateway
-- Kubernetes / Argo CD
 - Observability 스택 (OpenTelemetry / Prometheus / Grafana)
+
+**Kubernetes / Argo CD 는 2026-09-23 부터 제외 범위가 아니다** — 현재 Phase(5)의 범위다. (`PROJECT_ROADMAP.md` §2 조정 기록 2026-09-22) 단 HPA / 다중 서비스 Ingress 라우팅 / Resource Limit 튜닝은 §3.6 의 범위이며 지금 도입하지 않는다.
 
 ## 이 문서의 갱신 기준
 

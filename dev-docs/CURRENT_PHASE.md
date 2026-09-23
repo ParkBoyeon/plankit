@@ -45,12 +45,259 @@ Phase 1 — Backend 기반 (완료, 2026-08-14 전환)
   ↓
 2. Integration Test (Testcontainers)                        ✅  (Claude Code, 2026-09-22) — 50개로 시작, 현재 54개 통과
   ↓
-3. Docker — Frontend / Backend / PostgreSQL 한 번에 실행     ⏳  (사용자)
+3. Docker — Frontend / Backend / PostgreSQL 한 번에 실행     ✅  (Step 1 사용자 요청 → Claude Code, 2026-09-23)
 ```
+
+**Phase 4 의 작업은 모두 완료되었다 (2026-09-23).** Phase 전환은 사용자 승인 후. → "완료 판단 — Phase 4" 참조.
 
 추가 작업 — 프론트 인증 / 미적용 기능 화면 (2026-09-22, 사용자 요청, Claude Code 구현) ✅ — 아래 "프론트 — 로그인과 백엔드 기능 화면" 참조.
 
 ## Phase 4 기록
+
+### 진행 중 — 3. Docker (2026-09-22)
+
+**결정 — A안: nginx 가 `/api` 를 backend 로 프록시 (사용자 결정)**
+
+브라우저 입장에서 화면과 API 가 같은 Origin 이 되게 한다. 대안(B: Origin 분리 유지)은 환경마다 CORS 허용 Origin 이 늘고 쿠키가 `withCredentials` + CORS 에 계속 의존한다. A 는 Phase 5 의 Kubernetes Ingress(`/` 와 `/api` 를 한 도메인에서 라우팅)와 같은 모양이다.
+
+- **HTTPS / 로컬 인증서는 이번에 하지 않는다 (사용자 결정, 나중에 검토).** 로컬 CA(mkcert 등)는 서버 없이 만들 수 있지만, 컨테이너 네트워크의 `localhost` 문제와는 층이 달라 해결하지 않는다. `http://localhost` 는 브라우저가 secure context 로 취급해 `Secure` 쿠키도 막히지 않는다. 한다면 TLS 는 nginx 에서만 끝낸다(Phase 5 Ingress 와 같은 모양)
+
+**완료 — 프론트 쪽 준비 (Claude Code)**
+
+- `lib/api.ts` — `BASE_URL` 을 `http://localhost:8092/api` → 상대경로 `/api`. `withCredentials` 제거(같은 Origin). Vite 환경변수로 주소를 넣지 않은 이유: 빌드 시점에 박혀 환경마다 이미지를 다시 빌드해야 한다
+- `vite.config.ts` — dev 용 `server.proxy` `/api` → `http://localhost:8092`. dev 도 Docker 와 같은 구조가 된다
+- 검증 (dev, curl 로 5173 경유): 회원가입 / 로그인(`Set-Cookie ... Path=/api/auth; HttpOnly; SameSite=Lax`) / 쿠키로 refresh 200 / `/me` / Project 생성 200, type-check 통과
+
+**발견 — 프록시를 거쳐도 백엔드는 CORS 요청으로 본다**
+
+Vite 프록시 경유 요청에 `Access-Control-Allow-Origin: http://localhost:5173` 이 붙었고, 같은 경로에 `Origin: http://localhost:3000` 을 주면 **403** 이었다. 브라우저는 같은 Origin 이라 생각하지만 백엔드가 받은 Host 는 Origin 과 다르다 → Spring 이 CORS 요청으로 판단해 허용 목록(`SecurityConfig`, 5173 만)과 대조한다. dev 는 5173 이 목록에 있어서 통과할 뿐이다.
+
+→ **nginx 에서 같은 일이 생긴다.** nginx 포트(예: 80)는 허용 목록에 없으므로, 그대로 두면 브라우저의 POST 등이 403 이 된다. 해결 방향은 둘 — (1) nginx 가 원래 Host 를 넘겨 백엔드가 같은 Origin 으로 보게 한다, (2) 허용 Origin 에 추가한다. (1) 이 A 안의 취지(CORS 불필요)에 맞는다. 사용자가 nginx 설정에서 결정·검증한다.
+
+**남은 것 (사용자)**
+
+```text
+Step 1  backend/Dockerfile + .dockerignore                                 ✅ (Claude Code, 사용자 요청)
+Step 2~5 는 아래 "Step 1 기록" 뒤에 이어진다
+Step 1 기록 (2026-09-22)
+  - multi-stage: eclipse-temurin:21-jdk 에서 bootJar → 21-jre 에 jar 만. 테스트 제외(사용자 결정 — Testcontainers 는 docker build 안에서 못 돈다, CI 에서 따로)
+  - Gradle 캐시는 BuildKit cache mount(/root/.gradle). 설정 파일 → src 순서로 COPY. non-root 사용자(app)로 실행
+  - 검증: 첫 빌드 63초, 런타임 단계만 바꾼 재빌드 6초(빌드 단계 전부 CACHED). 이미지 522MB
+    host.docker.internal:5434 개발 DB 에 붙여 기동 → Flyway "Successfully validated 7 migrations", 로그인 200 + refresh 쿠키
+  - 발견 → 수정: 컨테이너 기본 시간대가 UTC 라 같은 DB 에 로컬(KST)과 9시간 어긋난 시각이 섞였다
+    (refresh_tokens 133·134 = 17:30 로컬, 135 = 08:42 컨테이너). 컬럼이 TIMESTAMP(타임존 없음) + NOW() 가 세션 시간대를 따르고,
+    JDBC 드라이버가 세션 시간대를 JVM 시간대로 맞추기 때문. ENV TZ=Asia/Seoul 로 로컬과 맞춤 → 136 = 17:42 확인
+    근본 해결(TIMESTAMPTZ 전환)은 새 마이그레이션 + 백엔드 결정이라 이번 범위에 넣지 않았다
+Step 2  루트 compose — postgres healthcheck + backend depends_on + 환경변수   ✅ (Claude Code, 사용자 요청)
+Step 2 기록은 아래 "Step 2 기록" 참조
+Step 3  frontend/Dockerfile + nginx (history mode → try_files)              ✅ (Claude Code, 사용자 요청)
+Step 3 기록은 아래 "Step 3 기록" 참조
+Step 4  nginx /api 프록시 + 위 CORS / Host 문제                              ✅ (Claude Code, 사용자 요청)
+Step 4 기록은 아래 "Step 4 기록" 참조
+Step 5  로컬 서버 전부 끄고 docker compose up --build → 로그인 / 새로고침 / 재기동 후 데이터 유지  ✅ (Claude Code, 사용자 요청)
+Step 5 기록은 아래 "Step 5 기록" 참조
+```
+
+**3. Docker 완료 (2026-09-23).** Step 1~5 전부 끝났다. → 아래 "완료 판단 — Phase 4" 참조.
+
+### 완료 — 3. Docker Step 2 — 루트 compose (2026-09-23)
+
+`backend/docker-compose.yml`(postgres 하나) → 루트 `docker-compose.yml`(postgres + backend). `docker compose up` 한 번으로 DB 와 백엔드가 뜨고, 백엔드가 **컨테이너 네트워크 안의** DB 에 붙는다. Step 1 의 `host.docker.internal:5434`(호스트 개발 DB) 배선은 임시였고 이것이 정식 배선이다.
+
+**결정 — 볼륨은 A안: 새 빈 볼륨으로 시작 (사용자 결정)**
+
+compose 는 볼륨 실제 이름 앞에 프로젝트 이름을 붙인다. 위치를 옮기면 `backend_postgres_data` → `jira-lite_postgres_data` 로 **빈 DB 가 된다.** 기존 볼륨을 이름으로 끌어다 쓰는 대신(B안) 새로 시작하기로 했다 — 개발 DB 에는 E2E 테스트 계정 찌꺼기만 있고, **Flyway 가 빈 DB 에 V1~V7 을 처음부터 적용하는 것을 보는 것 자체가 검증**이기 때문이다. 기존 볼륨은 지우지 않고 남겼다(46 users 확인).
+
+- **`name: jira-lite` 를 파일 상단에 명시했다.** 안 적으면 프로젝트 이름 = compose 파일이 있는 디렉터리 이름이라, 볼륨 / 네트워크 이름이 폴더 이름에 끌려다닌다. `backend_postgres_data` 가 그렇게 생긴 이름이다
+- **`container_name: jira-lite-db` 를 뺐다.** 전역 고정 이름이라 이전 프로젝트의 동명 컨테이너(Exited 로 남아 있었다)와 충돌한다. 빼면 프로젝트 접두사가 붙어(`jira-lite-postgres-1`) 충돌이 사라진다
+
+**설정은 이미지에 박지 않고 환경변수로 주입한다**
+
+사용자가 `application.yaml` 의 datasource url 을 `postgres:5432` 로 바꿔 두었던 것을 **되돌렸다.** `postgres` 는 컨테이너 안에서만 풀리는 이름이라 그 상태로는 로컬 `bootRun` 이 죽고, yaml 을 Docker 기준으로 바꾸면 로컬 개발마다 yaml 을 임시 수정하게 되어 커밋에 섞인다. **yaml = 로컬 개발 기본값, compose = 그 위에 덮어쓰기**로 갈랐다 — Spring 은 환경변수가 yaml 보다 우선하고 `SPRING_DATASOURCE_URL` ↔ `spring.datasource.url` 로 대응하므로 이미지 재빌드 없이 환경만 바뀐다. 프론트에서 "Vite 환경변수는 빌드 시점에 박힌다"며 상대경로를 택한 것과 같은 판단이다. Phase 5 의 ConfigMap 이 할 일이기도 하다.
+
+- 컨테이너끼리는 **5432** 를 쓴다. `ports: "5434:5432"` 는 호스트에서 psql / DBeaver 로 볼 때의 매핑일 뿐이다
+- 비밀값(`password123` / `JWT_SECRET`)의 `.env` 분리는 하지 않았다 — 이미 저장소에 평문으로 있고, 반쯤 빼면 어디에 뭐가 있는지만 흐려진다. **Phase 5 Secret 에서 한 번에 정리한다**
+
+**`depends_on` 은 "준비됨" 을 보장하지 않는다**
+
+`depends_on` 만 쓰면 compose 는 **컨테이너가 시작됐다**는 것만 보고 backend 를 띄운다. postgres 는 첫 기동에서 DB 를 초기화하며 내부적으로 한 번 올렸다 내리므로, 그 틈에 붙으면 Flyway 가 연결 실패로 죽는다. postgres 에 healthcheck(`pg_isready`, `start_period: 10s`)를 달고 backend 는 `condition: service_healthy` 로 기다린다.
+
+단 이건 **기동 순서로 끝나는 문제가 아니다.** DB 는 운영 중에도 끊긴다. healthcheck 는 첫 기동의 흔한 실패를 줄이는 장치이고 진짜 방어선은 죽었을 때 다시 뜨는 것이라, backend 에 `restart: unless-stopped` 를 뒀다. Phase 5 의 Readiness / Liveness Probe 가 같은 얘기다.
+
+- backend `ports: 8092` 는 열어 뒀다. Step 4 에서 nginx 가 `/api` 를 프록시하면 불필요해지므로 **그때 닫을지 다시 판단한다**
+
+**검증 (2026-09-23, 9항목 전부 통과)**
+
+```text
+기동        postgres (healthy) → backend 순서로 뜸 (compose 출력에 Waiting → Healthy)
+Flyway      "<< Empty Schema >>" → v1~v7 "Successfully applied 7 migrations"   ← A안 확정
+연결 대상    Database: jdbc:postgresql://postgres:5432/jira-lite               ← 환경변수 적용됨
+실제 요청    회원가입 id=1(빈 DB 확인) / 로그인 200 + Set-Cookie(Path=/api/auth; HttpOnly; SameSite=Lax)
+            /me 200 / refresh 200 / Project 생성 200 + 목록 PageResponse
+지속성       down && up 후 같은 계정 로그인 200, Flyway 는 "validated"(재적용 없음)
+순서 의존성   down / up 3회 반복 — 매번 로그인 200(4~6초), backend RestartCount=0
+로컬 회귀    ./gradlew bootRun 이 여전히 localhost:5434 개발 DB 로 기동 (yaml 되돌림 확인)
+기존 볼륨    backend_postgres_data 그대로 — users 46행, flyway_schema_history v7
+```
+
+검증 중 `curl` 회원가입이 400 이었는데 **앱 문제가 아니었다** — Git Bash(Windows)가 한글 이름을 CP949 로 보냈고 백엔드 로그에 `JSON parse error: Invalid UTF-8 start byte 0xb5` 가 남았다. ASCII 이름으로 통과했다.
+
+### 완료 — 3. Docker Step 3 — frontend 이미지 + nginx (2026-09-23)
+
+`frontend/Dockerfile` + `frontend/nginx.conf` + `.dockerignore`, compose 에 frontend 서비스(`3000:80`). **이 Step 의 범위는 정적 파일 서빙까지다** — `/api` 프록시는 Step 4 다. 한 번에 합치지 않은 이유는 문제가 생겼을 때 원인이 빌드인지 프록시인지 분리하기 위해서다.
+
+**빌드 이미지와 실행 이미지를 나눈다 (Step 1 의 JDK → JRE 와 같은 구조)**
+
+```text
+1단계 node:24-alpine   npm ci → npm run build-only   결과물: dist/
+2단계 nginx:alpine     dist/ 만 복사                  node_modules / 소스는 안 들어감
+```
+
+프론트는 백엔드보다 이 차이가 크다 — **런타임에 Node 가 아예 필요 없다.** Vue 는 브라우저에서 돌고 서버가 할 일은 파일을 내려주는 것뿐이다. 최종 이미지 **93.9MB** (backend 522MB).
+
+- `npm install` 이 아니라 **`npm ci`** — lock 파일 그대로 설치하고 `package.json` 과 어긋나면 조용히 맞추는 대신 실패한다. 이미지는 재현 가능해야 한다
+- **type-check 는 이미지 빌드에서 돌리지 않는다** (사용자 결정). Step 1 에서 테스트를 뺀 것과 같은 판단 — 이미지 빌드는 검증 단계가 아니다. Phase 5 CI 에서 `npm run type-check` 를 별도 stage 로 넣는다
+- 호스트 포트는 **3000** (사용자 결정) — 윈도우에서 80 은 다른 프로세스가 잡고 있는 경우가 잦고 이 단계에서 그걸 디버깅할 이유가 없다
+
+**실패 → 원인 — `npm ci` 가 ERESOLVE 로 죽었다**
+
+`eslint-plugin-oxlint@1.73` 의 peer 가 `oxlint@~1.73` 인데 설치된 것은 `1.74` 라 peer 충돌이 났다. 로컬에서 되는 이유는 **저장소에 커밋된 `frontend/.npmrc` 에 `legacy-peer-deps=true`** 가 있어서고, lock 파일도 그 설정으로 만들어졌다. Dockerfile 이 `.npmrc` 를 `COPY . .` 로 **`npm ci` 이후에** 복사하고 있었다 → 의존성 파일과 함께 앞으로 옮겨 해결.
+
+> 레이어 캐시를 위해 의존성 파일을 먼저 COPY 하는 최적화가, **설치 동작을 바꾸는 설정 파일을 뒤로 밀어** 생긴 실패다. `.npmrc` / `.yarnrc` 류는 lock 파일과 한 묶음으로 다뤄야 한다.
+
+**nginx 설정의 두 가지**
+
+- **SPA history mode → `try_files $uri $uri/ /index.html`.** `createWebHistory` 는 주소만 바꾸고 서버에 요청을 보내지 않지만, `/projects` 를 직접 입력하거나 새로고침하면 진짜 요청이 온다. 디스크에는 그런 파일이 없어 그대로 두면 404 다. dev 서버는 이걸 자동으로 해줬다(Phase 4 검증의 "새로고침 → 로그인 유지" 가 통과한 이유)
+- **캐시 헤더를 갈랐다.** `assets/*` 는 Vite 가 내용 해시를 파일명에 박으므로 파일명이 곧 버전이다 → 1년 `immutable`. `index.html` 은 **캐시하면 안 된다** — 캐시된 index.html 이 배포로 사라진 옛 JS 를 가리켜 빈 화면 + 404 가 되고 새로고침으로도 잘 낫지 않는다
+  - 처음에 `expires 1y` 와 `add_header Cache-Control` 을 같이 써서 **Cache-Control 이 두 줄 나갔다.** `add_header` 하나로 정리
+
+**검증 (2026-09-23)**
+
+```text
+이미지        jira-lite-frontend 93.9MB (node_modules 미포함 확인)
+/             200, Content-Type: text/html, Cache-Control: no-cache
+/projects     200 + text/html  ← 404 가 아니다. 이 Step 의 핵심
+/zzz          200 + text/html  (SPA 에서는 정상 — 라우팅은 브라우저가 한다)
+/assets/*.js  200, Cache-Control: public, max-age=31536000, immutable (한 줄)
+```
+
+**예정된 실패 — Step 4 가 필요한 이유 (확인함)**
+
+```text
+POST :3000/api/auth/login  → 405            (static 파일에 POST 라 nginx 가 거절)
+GET  :3000/api/users/me    → 200 text/html  ← 더 나쁘다
+POST :8092/api/auth/login  → 200            (backend 직접 호출은 정상)
+```
+
+**GET 이 404 가 아니라 200 + HTML 인 것이 중요하다.** `try_files` 가 `/api/...` 까지 삼켜 index.html 을 돌려주므로, axios 는 JSON 대신 HTML 을 받고 파싱 단계에서 엉뚱하게 터진다. Step 4 에서 `/api` 를 `try_files` 보다 **먼저** 잡아 백엔드로 넘겨야 한다.
+
+**이번에 하지 않은 것** — 브라우저 확인. 로그인이 Step 4 전까지 동작하지 않아 지금 브라우저로 볼 수 있는 것은 로그인 화면 렌더링뿐이다. 실제 브라우저 검증은 의미가 생기는 Step 4 / 5 에서 한다(현재 이 환경에 Playwright 가 설치돼 있지 않다).
+
+### 완료 — 3. Docker Step 4 — nginx /api 프록시 (2026-09-23)
+
+`frontend/nginx.conf` 에 `location /api/` 하나 추가. 위 "발견 — 프록시를 거쳐도 백엔드는 CORS 요청으로 본다" 에서 남겨둔 문제를 해결했다.
+
+**메커니즘 — 백엔드는 자기 포트가 아니라 받은 `Host` 헤더로 Origin 을 판단한다**
+
+Spring 이 "CORS 요청이다" 로 보는 기준은 `Origin` 헤더가 있고 그 값이 **요청의 scheme://host:port** 와 다를 때인데, 이 host:port 는 백엔드가 받은 `Host` 헤더에서 나온다(Tomcat 의 `getServerName()` / `getServerPort()`). 백엔드는 자기가 8092 에서 듣고 있다는 사실이 아니라 요청에 적힌 Host 를 본다.
+
+```text
+nginx 가 보내는 Host        백엔드가 보는 것                       결과
+(proxy_pass 기본)
+backend:8092              Origin localhost:3000 ≠ backend:8092   CORS → 허용 목록에 없음 → 403
+$host  = localhost        Origin localhost:3000 ≠ localhost:80   여전히 CORS → 403
+$http_host = localhost:3000  Origin 과 정확히 일치                CORS 아님 → 통과
+```
+
+**`$host` 가 아니라 `$http_host` 인 것이 이 Step 의 핵심이다.** `$host` 는 포트가 빠지는데 **포트가 다르면 다른 Origin** 이므로 `localhost:3000` 과 `localhost:80` 은 남남이고, 그러면 고친 것이 없다.
+
+A 안의 취지대로 **CORS 를 허용해서 뚫은 것이 아니라 CORS 상황 자체를 만들지 않았다.** 허용 목록에 3000 을 추가하는 길은 환경이 늘 때마다 목록이 늘고 Phase 5 Ingress 에서 같은 문제를 다시 만든다.
+
+- **`proxy_pass` 끝에 경로를 붙이지 않았다.** `http://backend:8092` 는 원래 경로를 그대로 넘기지만, `http://backend:8092/` 처럼 슬래시를 붙이면 `/api` 가 잘려 백엔드가 `/auth/login` 을 받고 404 가 난다
+- **location 은 파일 순서가 아니라 가장 긴 prefix 가 이긴다.** `/api/` 가 `/` 보다 길어서 `try_files` 에 삼켜지지 않는다 (순서 문제가 아니라 구체성 문제)
+- **`X-Forwarded-*` 는 넣지 않았다** — 지금 그것을 읽는 코드가 없다(백엔드는 절대 URL 을 만들지도, 클라이언트 IP 를 로그에 쓰지도 않는다). 로드맵 §7 에 따라 HTTPS 를 nginx 에서 끝내거나 접속 IP 를 남길 때 넣는다
+- **backend 의 `ports: 8092` 는 열어 둔다** (사용자 결정, Step 2 에서 미뤄둔 판단). Swagger UI 와 curl 직접 검증에 쓴다. 대신 이 Step 의 검증은 **`:3000` 경유로만** 했다. Phase 5 에서 Ingress 만 노출하게 되면 자연스럽게 정리된다
+
+**검증 (2026-09-23)**
+
+고치기 전 상태를 먼저 증거로 남겼다 — `Origin: http://localhost:3000` 을 붙여 `:8092` 로 직접 보내면(= Host 가 Origin 과 다른, 프록시 기본 동작과 같은 상황) **403**, Origin 없이 보내면 200, 허용 목록에 있는 `5173` Origin 이면 200 + `Access-Control-Allow-Origin`.
+
+```text
+프록시 경유 로그인    200 이고 응답에 Access-Control-Allow-Origin 이 "없다"   ← 이 Step 의 결론
+                    (Vary: Access-Control-Request-* 는 Spring CORS 필터가 항상 붙인다. 판단 기준은 ACAO 부재)
+전체 흐름 (:3000)    signup 201 / login 200 + Set-Cookie(Path=/api/auth; HttpOnly; SameSite=Lax)
+                    /me 200 / Project 생성 200 / refresh 200 / logout 200
+경로 보존            백엔드 로그에 POST /api/auth/login, POST /api/projects … 그대로 (프록시가 /api 를 안 잘랐다)
+history mode 회귀    /projects 여전히 200 text/html
+Step 3 함정 해소     GET /api/users/me → HTML 이 아니라 application/json 401
+```
+
+**예상했던 한계가 재현되지 않았다 (기록)**
+
+`proxy_pass` 에 리터럴 호스트명을 쓰면 nginx 가 기동 시점에 DNS 를 한 번 풀기 때문에 backend 가 없으면 `host not found in upstream` 으로 nginx 자체가 안 뜰 것으로 예상하고 확인했는데, **backend 컨테이너를 `stop` 한 경우에도 `rm` 으로 제거한 경우에도 nginx 는 정상 기동했다.** 예상이 빗나갔으므로 한계로 기록하지 않는다(`resolver` + 변수 `proxy_pass` 로 바꿀 이유가 지금은 없다). 확인한 것은 여기까지이고 왜 해석에 성공하는지는 파고들지 않았다.
+
+upstream 이 살아 있지 않을 때 **요청이 502 가 되는 것**은 별개로 확인했다 — 프록시 첫 테스트에서 backend 가 기동 중일 때 502 를 받았고, 기동 완료 후 200 이 됐다.
+
+### 완료 — 3. Docker Step 5 — 전체 환경 브라우저 검증 (2026-09-23)
+
+Step 1~4 는 curl 로만 확인했다. **HttpOnly 쿠키의 저장 / 전송, 새로고침 후 세션 복구, 라우터 가드, JS 예외 / CORS 오류 0건은 curl 로 증명되지 않는다.** 실제 브라우저로 검증했다.
+
+**검증 도구를 어디에 둘지 (사용자 결정 — 저장소 안 `e2e/`)**
+
+- `frontend/` 에 devDependency 로 넣지 않았다 — Dockerfile 의 `npm ci` 가 devDependencies 까지 설치하므로 이미지 빌드가 느려지고, lock 파일이 바뀐다. E2E 프레임워크를 프로젝트 의존성으로 채택하는 것은 로드맵에 없는 결정이기도 하다
+- 저장소 루트도 아닌 **`e2e/`** 로 정했다. `e2e/node_modules` 는 기존 `.gitignore` 규칙에 이미 걸리고, 스크립트는 커밋한다 — 문서를 `dev-docs/` 에 둔 이유(코드와 같은 커밋 이력)가 검증 스크립트에도 적용된다. Phase 5 CI 의 Smoke Test 에 쓸 자산이기도 하다
+- 브라우저는 새로 받지 않았다. `channel: 'chrome'` 으로 **설치된 Chrome** 을 띄운다(Phase 4 프론트 검증 때와 같은 방식)
+
+**`e2e/step5-check.mjs` — 대상은 `http://localhost:3000` 하나뿐이다.** 백엔드(:8092)로 직접 가지 않는다. 그러면 "같은 Origin 구조가 동작한다" 를 검증할 수 없다.
+
+**검증 (2026-09-23, 실제 Chrome — 20 / 20 통과)**
+
+```text
+라우터 가드     /projects 직접 진입 → /login?redirect=/projects, 로그인 화면이 실제로 렌더
+                (nginx try_files 가 없었으면 404 였다 — 화면이 그려진 것이 그 증거)
+회원가입/로그인  가입 안내 → 로그인 → redirect 경로로 이동, 사이드바에 사용자 표시
+refresh 쿠키    저장됨 / HttpOnly=true / Path=/api/auth / SameSite=Lax
+                document.cookie 로 읽히지 않음 ← XSS 로 탈취되지 않는다는 실제 확인
+화면 동작       Project 생성 → 목록 표시 + 소유 배지
+새로고침        /projects 유지(로그인으로 안 튕김) + 데이터 표시
+                = Access Token 이 메모리에서 사라진 뒤 refresh 쿠키로 복구됨
+SPA 딥링크      /tasks/search 주소 직접 입력으로 진입 (404 아님)
+오류 집계       JS 예외 0 / CORS 오류 0 / 네트워크 외 console.error 0
+```
+
+**검사가 틀렸던 것 (1차 18/19 → 수정 후 20/20)**
+
+처음에 "console.error 0건" 으로 잡았더니 `Failed to load resource: 401` 로 실패했다. **앱이 잘못된 게 아니라 검사가 틀렸다** — 쿠키가 없는 첫 진입에서 `POST /api/auth/refresh` 가 401 을 받는 것은 설계된 흐름이고(`lib/api.ts` 의 401 → refresh → 재시도), 브라우저는 실패 응답도 console.error 로 남긴다. 응답을 URL 과 함께 따로 수집해 **예상 밖 4xx/5xx 가 0건인지**로 바꿨다. 관측된 것은 `401 POST /api/auth/refresh` 하나뿐이다.
+
+> Phase 4 프론트 검증에서 `%2F` 를 기대해 첫 항목이 실패했던 것과 같은 종류다. **통과하지 않을 때 코드부터 의심하지 않는다.**
+
+**재기동 검증**
+
+```text
+docker compose down && up -d --build
+  → 재기동 전 계정으로 로그인 200(:3000 경유), 전에 만든 Project 그대로
+  → Flyway "Successfully validated 7 migrations" (재적용 없음)
+  → 새로 빌드된 스택에서 브라우저 스크립트 재실행 20/20
+로컬 서버 잔존 없음 — java 프로세스 0개, 8092/5173 을 잡은 것은 Docker 포트 매핑뿐
+```
+
+## 완료 판단 — Phase 4 (2026-09-23)
+
+```text
+1. Pagination                       ✅  Project / Task 목록, PageResponse
+2. Integration Test (Testcontainers) ✅  54개 통과, 의도적 결함 주입으로 검사 능력 확인
+3. Docker                            ✅  Step 1~5 — frontend / backend / postgres 가 한 번에 뜬다
+```
+
+로드맵 §3.1 의 Phase 4 관련 검증 항목:
+
+```text
+Testcontainers 기반 Integration Test 로 인증/인가/Ownership/CRUD/검색/Pagination 검증   ✅
+401 / 403 / Ownership 위반 / ADMIN 접근을 각각 테스트로 고정                            ✅
+Docker Compose 로 전체 환경이 한 번에 뜨는지 확인                                       ✅
+```
+
+**Phase 4 의 작업은 모두 완료되었다.** 다음 Phase(5 — CI/CD: Jenkins / Kubernetes / Argo CD)로의 전환은 사용자 승인 후에만 수행한다(CLAUDE.md §8).
 
 ### 프론트 — 로그인과 백엔드 기능 화면 (2026-09-22)
 

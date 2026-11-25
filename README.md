@@ -14,6 +14,7 @@ Jira의 핵심 기능을 개인 개발자 관점으로 축소하여 구현한다
 - Tailwind CSS
 
 **Backend**
+- Java 21
 - Spring Boot 3.5
 - Spring Security + JWT (Access Token) / HttpOnly 쿠키 Refresh Token
 - MyBatis
@@ -21,6 +22,40 @@ Jira의 핵심 기능을 개인 개발자 관점으로 축소하여 구현한다
 - Flyway
 - Gradle
 - JUnit 5 + Testcontainers (Integration Test)
+
+**Infra**
+- Docker / Docker Compose (multi-stage 이미지)
+- nginx (정적 파일 서빙 + `/api` 리버스 프록시)
+- kind (로컬 Kubernetes) + 로컬 이미지 레지스트리 — Phase 5 진행 중
+
+## 아키텍처
+
+```
+브라우저 ──▶ nginx (frontend, :3000)
+              ├─ /       → Vue 빌드 결과 (SPA, history mode)
+              └─ /api/*  → backend:8092 로 프록시 (같은 Origin → CORS 불필요)
+                              │
+                    Spring Boot (controller → service → mapper → MyBatis XML)
+                              │
+                    PostgreSQL (Flyway 로 스키마 버전 관리)
+```
+
+- 인증: Access Token 은 메모리에만 보관, Refresh Token 은 HttpOnly 쿠키. Refresh 시 토큰을 회전하고 재사용을 탐지한다
+- 설정은 이미지에 넣지 않는다. `application.yaml` 은 로컬 개발 기본값, 컨테이너용 값은 환경변수로 덮어쓴다
+
+## 설계 기록
+
+주요 결정과 그 이유, 검증 과정은 문서로 남긴다.
+
+- `dev-docs/CURRENT_PHASE.md` — Phase 별 결정 / 발견한 문제 / 검증 결과
+- `dev-docs/adr/0001-local-k8s-cluster.md` — 로컬 클러스터와 레지스트리 선택 (kind + 로컬 레지스트리)
+- `dev-docs/adr/0002-kustomize.md` — 매니페스트 관리 도구 선택 (Kustomize)
+
+기록된 문제 해결 예시
+
+- nginx 프록시를 거쳐도 403 이 나던 문제 — 백엔드가 `Host` 헤더로 Origin 을 판단하는 것을 확인하고, 허용 목록을 늘리는 대신 원래 Host 를 그대로 넘겨 해결
+- 컨테이너(UTC)와 로컬(KST)이 같은 DB 에 9시간 어긋난 시각을 남기던 문제
+- `npm ci` 가 Docker 빌드에서만 실패하던 문제 — `.npmrc` 가 설치 이후에 복사되던 순서 문제
 
 ## 주요 기능
 
@@ -58,8 +93,8 @@ Jira Lite는 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**
 - [x] Phase 1 - Backend 기반 (DTO / Validation / 전역 예외 처리 / 응답 형식 / Request ID / Flyway)
 - [x] Phase 2 - 인증 / 인가 (Spring Security, JWT, Refresh Token, Role, Ownership)
 - [x] Phase 3 - Task 핵심 CRUD / 멤버십 / 검색 / 필터 / 정렬
-- [ ] **Phase 4 - Pagination / Integration Test (Testcontainers) / Docker** ← 진행 중 (Docker 남음)
-- [ ] Phase 5 - CI/CD (Jenkins / Kubernetes / Argo CD)
+- [x] Phase 4 - Pagination / Integration Test (Testcontainers) / Docker
+- [ ] **Phase 5 - CI/CD (Jenkins / Kubernetes / Argo CD)** ← 진행 중 (로컬 클러스터 / 레지스트리 구성 완료)
 
 #### Part B — 전체 프로젝트 완료 후 Jira Lite 마무리
 
@@ -71,23 +106,26 @@ Jira Lite는 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**
 
 ## 실행 방법
 
-**Frontend**
+**전체 실행 (Docker Compose)**
 
 ```bash
-cd frontend
-npm install
-npm run dev               # http://localhost:5173
+docker compose up -d --build   # 저장소 루트에서 — PostgreSQL(5434) + Backend(8092) + Frontend/nginx(3000)
 ```
 
-**Backend**
+브라우저에서 http://localhost:3000 접속. 데이터는 볼륨(`jira-lite_postgres_data`)에 유지된다.
+
+**개발 모드**
 
 ```bash
-docker compose up -d       # 저장소 루트에서 — PostgreSQL(5434) + Backend(8092)
+docker compose up -d postgres   # DB 만 띄운다
 
-# 백엔드를 로컬에서 직접 띄우려면 (DB 는 위 compose 의 postgres 를 쓴다)
 cd backend
 ./gradlew bootRun          # Spring Boot 실행 (localhost:8092), Flyway 가 migration 을 적용한다
 ./gradlew test             # Integration Test — Docker 필요(Testcontainers 가 테스트용 PostgreSQL 을 띄운다)
+
+cd frontend
+npm install
+npm run dev                # http://localhost:5173 (Vite 프록시가 /api 를 백엔드로 넘긴다)
 ```
 
 API 문서(Swagger UI): http://localhost:8092/swagger-ui.html
@@ -96,10 +134,16 @@ API 문서(Swagger UI): http://localhost:8092/swagger-ui.html
 
 ```
 jira-lite/
+├── docker-compose.yml         # postgres + backend + frontend(nginx)
 ├── dev-docs/
 │   ├── PROJECT_ROADMAP.md     # 전체 계획
-│   └── CURRENT_PHASE.md       # 현재 진행 상태, 설계 결정 기록
+│   ├── CURRENT_PHASE.md       # 현재 진행 상태, 설계 결정 기록
+│   └── adr/                   # 기술 선택 기록 (ADR)
+├── k8s/                       # kind 클러스터 설정 / 기동 스크립트
+├── e2e/                       # 브라우저 E2E 검증 스크립트
 ├── frontend/                  # Vue 3 프로젝트
+│   ├── Dockerfile             # multi-stage (node 빌드 → nginx 실행)
+│   ├── nginx.conf             # SPA history mode + /api 프록시
 │   └── src/
 │       ├── components/
 │       │   └── Sidebar.vue
@@ -120,7 +164,7 @@ jira-lite/
 │       └── router/
 │           └── index.ts
 └── backend/                   # Spring Boot 프로젝트
-    ├── docker-compose.yml     # 개발용 PostgreSQL 컨테이너
+    ├── Dockerfile             # multi-stage (JDK 빌드 → JRE 실행)
     └── src/
         ├── main/
         │   ├── java/com/jiralite/backend/

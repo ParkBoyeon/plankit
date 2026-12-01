@@ -71,7 +71,7 @@ Jira의 핵심 기능을 개인 개발자 관점으로 축소하여 구현한다
 ## 메뉴 구조
 
 ```
-Jira Lite
+Plankit
 ├── (로그인 / 회원가입)
 ├── Dashboard
 ├── Projects
@@ -85,7 +85,7 @@ Jira Lite
 
 전체 계획은 `dev-docs/PROJECT_ROADMAP.md`, 현재 진행 상태는 `dev-docs/CURRENT_PHASE.md`가 기준이다. 아래는 요약이며, 둘이 다르면 `CURRENT_PHASE.md`를 따른다.
 
-Jira Lite는 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**)를 먼저 끝내고 다음 프로젝트로 넘어간 뒤, 전체 프로젝트를 마친 후 돌아와 나머지를 마무리한다(**Part B**).
+Plankit는 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**)를 먼저 끝내고 다음 프로젝트로 넘어간 뒤, 전체 프로젝트를 마친 후 돌아와 나머지를 마무리한다(**Part B**).
 
 #### Part A — 지금 완료할 핵심 Backend 범위
 
@@ -96,7 +96,7 @@ Jira Lite는 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**
 - [x] Phase 4 - Pagination / Integration Test (Testcontainers) / Docker
 - [ ] **Phase 5 - CI/CD (Jenkins / Kubernetes / Argo CD)** ← 진행 중 (로컬 클러스터 / 레지스트리 구성 완료)
 
-#### Part B — 전체 프로젝트 완료 후 Jira Lite 마무리
+#### Part B — 전체 프로젝트 완료 후 Plankit 마무리
 
 - [ ] Phase F1 - Tag / Checklist
 - [ ] Phase F2 - Kanban Drag & Drop (순서 저장, Transaction, 동시성)
@@ -112,7 +112,7 @@ Jira Lite는 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**
 docker compose up -d --build   # 저장소 루트에서 — PostgreSQL(5434) + Backend(8092) + Frontend/nginx(3000)
 ```
 
-브라우저에서 http://localhost:3000 접속. 데이터는 볼륨(`jira-lite_postgres_data`)에 유지된다.
+브라우저에서 http://localhost:3000 접속. 데이터는 볼륨(`plankit_postgres_data`)에 유지된다.
 
 **개발 모드**
 
@@ -133,7 +133,7 @@ API 문서(Swagger UI): http://localhost:8092/swagger-ui.html
 ## 프로젝트 구조
 
 ```
-jira-lite/
+plankit/
 ├── docker-compose.yml         # postgres + backend + frontend(nginx)
 ├── dev-docs/
 │   ├── PROJECT_ROADMAP.md     # 전체 계획

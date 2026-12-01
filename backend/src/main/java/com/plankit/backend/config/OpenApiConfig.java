@@ -17,9 +17,9 @@ public class OpenApiConfig {
     public OpenAPI openAPI() {
         return new OpenAPI()
                 .info(new Info()
-                        .title("Jira Lite API")
+                        .title("Plankit API")
                         .description("""
-                                Jira Lite REST API 문서
+                                Plankit REST API 문서
 
                                 보호된 API를 호출하려면 먼저 POST /api/auth/login으로 로그인한 뒤
                                 응답의 data.accessToken을 우측 상단 Authorize에 붙여넣는다.

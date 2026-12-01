@@ -2,7 +2,7 @@
 <!DOCTYPE mapper
         PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.jiralite.backend.mapper.ProjectMemberMapper">
+<mapper namespace="com.plankit.backend.mapper.ProjectMemberMapper">
 
     <insert id="insert">
         INSERT INTO PROJECT_MEMBERS (PROJECT_ID, USER_ID)

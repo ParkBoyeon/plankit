@@ -2,7 +2,7 @@
 <!DOCTYPE mapper
         PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.jiralite.backend.mapper.UserMapper">
+<mapper namespace="com.plankit.backend.mapper.UserMapper">
 
     <insert id="insert" parameterType="User" useGeneratedKeys="true" keyProperty="id,createdAt" keyColumn="id,created_at">
         INSERT INTO users (

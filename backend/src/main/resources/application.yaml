@@ -19,8 +19,8 @@ server:
 mybatis:
   mapper-locations: classpath:mapper/*.xml
 
-  type-aliases-package: com.jiralite.backend.domain
-  type-handlers-package: com.jiralite.backend.typehandler
+  type-aliases-package: com.plankit.backend.domain
+  type-handlers-package: com.plankit.backend.typehandler
   configuration:
     map-underscore-to-camel-case: true  # start_date → startDate 자동 변환
     auto-mapping-unknown-column-behavior: warning
@@ -37,8 +37,8 @@ springdoc:
 logging:
   level:
     root: INFO
-    com.jiralite.backend: DEBUG
-    com.jiralite.backend.mapper.UserMapper: INFO
+    com.plankit.backend: DEBUG
+    com.plankit.backend.mapper.UserMapper: INFO
     org.springframework.security.web: DEBUG
     org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver: ERROR
   pattern:

@@ -22,7 +22,7 @@
 
     <!-- 로고 영역 -->
     <div class="px-4 pt-4 pb-2">
-      <h1 class="text-gray-800 font-semibold text-lg">Jira Lite</h1>
+      <h1 class="text-gray-800 font-semibold text-lg">Plankit</h1>
     </div>
 
     <!-- 메뉴 영역 -->

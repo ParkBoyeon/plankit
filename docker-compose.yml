@@ -1,12 +1,12 @@
 # 프로젝트 이름을 고정한다. 안 적으면 compose 파일이 있는 디렉터리 이름이 쓰이고,
 # 그러면 볼륨/네트워크 이름이 폴더 이름에 끌려다닌다(backend_postgres_data 가 그렇게 생겼다).
-name: jira-lite
+name: plankit
 
 services:
   postgres:
     image: postgres:16
     environment:
-      POSTGRES_DB: jira-lite
+      POSTGRES_DB: plankit
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: password123
     # 호스트에서 psql / DBeaver 로 들여다보기 위한 매핑. 컨테이너끼리는 5432 를 쓴다.
@@ -17,7 +17,7 @@ services:
     # depends_on 만으로는 "컨테이너가 시작됨"까지만 보장된다. postgres 는 첫 기동에서
     # DB 를 초기화하며 내부적으로 한 번 올렸다 내리므로, 그 틈에 붙으면 Flyway 가 죽는다.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d jira-lite"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d plankit"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -28,10 +28,10 @@ services:
       context: ./backend
     environment:
       # application.yaml 의 로컬 기본값을 여기서 덮어쓴다 (이미지 재빌드 없이 환경만 바뀐다).
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/jira-lite
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/plankit
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: password123
-      JWT_SECRET: jira-lite-local-dev-secret-key-do-not-use-in-production
+      JWT_SECRET: plankit-local-dev-secret-key-do-not-use-in-production
     # Step 4 에서 nginx 가 /api 를 프록시하면 이 노출은 없어도 된다. 그때 다시 판단한다.
     ports:
       - "8092:8092"

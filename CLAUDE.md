@@ -193,7 +193,7 @@ Phase 전체 계획을 나열하지 않는다.
 
 ## Project Overview
 
-Jira Lite — a personal project/task management app (simplified Jira).
+Plankit — a personal project/task management app (simplified Jira).
 
 Monorepo with a Vue 3 frontend and a Spring Boot + MyBatis backend.
 
@@ -224,7 +224,7 @@ npm run format           # prettier --write src/
 cd backend
 ./gradlew bootRun        # Spring Boot app on localhost:8092 (DB 는 localhost:5434 — 저장소 루트의 compose 로 띄운다)
 ./gradlew test           # run backend tests (Docker 필요 — Testcontainers 가 PostgreSQL 컨테이너를 띄운다. 로컬 개발 DB 는 쓰지 않는다)
-./gradlew test --tests "com.jiralite.backend.BackendApplicationTests"
+./gradlew test --tests "com.plankit.backend.BackendApplicationTests"
 ```
 
 ### Docker (저장소 루트)
@@ -234,10 +234,10 @@ compose 파일은 **저장소 루트의 `docker-compose.yml` 하나**다 (`backe
 ```bash
 docker compose up -d --build   # postgres(5434) + backend(8092)
 docker compose logs -f backend
-docker compose down            # 볼륨(jira-lite_postgres_data)은 유지된다
+docker compose down            # 볼륨(plankit_postgres_data)은 유지된다
 ```
 
-- 프로젝트 이름은 파일 상단 `name: jira-lite` 로 고정한다 — 볼륨 / 네트워크 이름이 디렉터리 이름에 끌려다니지 않게.
+- 프로젝트 이름은 파일 상단 `name: plankit` 로 고정한다 — 볼륨 / 네트워크 이름이 디렉터리 이름에 끌려다니지 않게.
 - **설정은 이미지에 박지 않는다.** `application.yaml` 은 로컬 개발 기본값(`localhost:5434`)을 유지하고, 컨테이너용 값은 compose 의 `environment`(`SPRING_DATASOURCE_URL` 등)로 덮어쓴다. 컨테이너끼리는 서비스 이름과 원래 포트(`postgres:5432`)로 통신한다.
 - `depends_on` 은 "컨테이너 시작"까지만 보장하므로 postgres 의 `healthcheck` + `condition: service_healthy` 로 기다린다.
 
@@ -287,7 +287,7 @@ docker compose down            # 볼륨(jira-lite_postgres_data)은 유지된다
 Package root:
 
 ```text
-com.jiralite.backend
+com.plankit.backend
 ```
 
 Layering:
@@ -337,7 +337,7 @@ Service layer가 DTO와 domain 사이의 변환을 담당한다.
 * JPA/Hibernate를 기본 persistence layer로 도입하지 않는다.
 * Mapper XML은 `src/main/resources/mapper/*.xml`에 둔다.
 * `map-underscore-to-camel-case: true`를 사용한다.
-* `type-aliases-package: com.jiralite.backend.domain`을 사용한다.
+* `type-aliases-package: com.plankit.backend.domain`을 사용한다.
 
 ### MyBatis Mapper XML
 
@@ -350,14 +350,14 @@ XSD `xmlns` 방식으로 작성하지 않는다.
 ```xml
 <?xml version="1.0" encoding="UTF-8" ?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.jiralite.backend.mapper.XxxMapper">
+<mapper namespace="com.plankit.backend.mapper.XxxMapper">
 ```
 
 ### MyBatis Mapper scanning
 
 `@Mapper` interface는 Spring Boot application package 하위에서 자동 scanning된다.
 
-Mapper interface가 `com.jiralite.backend` 하위에 있는 한
+Mapper interface가 `com.plankit.backend` 하위에 있는 한
 별도의 `@MapperScan`을 추가하지 않는다.
 
 ### Database

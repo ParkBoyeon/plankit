@@ -2,13 +2,13 @@
 # kind 클러스터 + 로컬 레지스트리 생성 (ADR 0001)
 #
 #   bash k8s/kind-up.sh        생성 (이미 있으면 그대로 둔다)
-#   kind delete cluster --name jira-lite && docker rm -f kind-registry   정리
+#   kind delete cluster --name plankit && docker rm -f kind-registry   정리
 #
 # 클러스터는 자주 재생성한다(Argo CD 의 Drift / Self-Heal / Rollback 을 검증하려면
 # 험하게 다뤄야 한다). 손으로 하는 단계가 남아 있으면 재현이 안 되므로 전부 여기 둔다.
 set -euo pipefail
 
-CLUSTER=jira-lite
+CLUSTER=plankit
 REGISTRY=kind-registry
 REGISTRY_PORT=5000
 

@@ -16,7 +16,7 @@ CURRENT_PHASE.md     현재 프로젝트 / Part / Phase / 완료 / 남은 작업
 
 ```text
 현재 프로젝트:
-Jira Lite
+Plankit
 
 현재 Part:
 Part A — 핵심 Backend
@@ -4038,7 +4038,7 @@ Part A 완료 후 → Feature Flag Platform
 
 ## 현재 제외된 범위
 
-다음 기능은 Part B 항목이다. 전체 프로젝트를 모두 완료한 뒤 Jira Lite로 돌아와서 구현한다. (`PROJECT_ROADMAP.md` §4-B)
+다음 기능은 Part B 항목이다. 전체 프로젝트를 모두 완료한 뒤 Plankit로 돌아와서 구현한다. (`PROJECT_ROADMAP.md` §4-B)
 
 - Kanban
 - Dashboard

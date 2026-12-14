@@ -167,7 +167,7 @@ plankit/
     ├── Dockerfile             # multi-stage (JDK 빌드 → JRE 실행)
     └── src/
         ├── main/
-        │   ├── java/com/jiralite/backend/
+        │   ├── java/com/plankit/backend/
         │   │   ├── controller/    # REST API
         │   │   ├── service/       # 비즈니스 로직, 접근 규칙, DTO ↔ Domain 변환
         │   │   ├── mapper/        # MyBatis Mapper 인터페이스
@@ -182,6 +182,6 @@ plankit/
         │       ├── application.yaml
         │       ├── db/migration/  # Flyway V1 ~ V7
         │       └── mapper/        # MyBatis SQL XML
-        └── test/java/com/jiralite/backend/
+        └── test/java/com/plankit/backend/
             └── integration/       # Testcontainers 기반 Integration Test
 ```

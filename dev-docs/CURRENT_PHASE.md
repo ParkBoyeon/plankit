@@ -68,7 +68,7 @@ ADR 은 `dev-docs/adr/` 에 둔다 (로드맵이 레지스트리 / Helm·Kustomi
 ## 남은 작업
 
 ```text
-0. 위 5개 결정 + ADR                                           🔄 1·2 완료, 3~5 미정
+0. 위 5개 결정 + ADR                                           🔄 1~3 완료, 4·5 미정
   ↓
 1. Kubernetes — Deployment / Service / ConfigMap / Secret / Probe  ⏳
   ↓
@@ -4038,7 +4038,7 @@ Part A 완료 후 → Feature Flag Platform
 
 ## 현재 제외된 범위
 
-다음 기능은 Part B 항목이다. 전체 프로젝트를 모두 완료한 뒤 Plankit로 돌아와서 구현한다. (`PROJECT_ROADMAP.md` §4-B)
+다음 기능은 Part B 항목이다. 전체 프로젝트를 모두 완료한 뒤 Plankit으로 돌아와서 구현한다. (`PROJECT_ROADMAP.md` §4-B)
 
 - Kanban
 - Dashboard

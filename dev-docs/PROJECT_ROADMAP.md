@@ -117,7 +117,7 @@ Plankit 마무리
 배운 것을 처음 만든 서비스에 적용하여 완성
 ```
 
-Plankit는 핵심 Backend 범위까지만 먼저 끝내고 다음 프로젝트로 넘어간다. Kanban / Dashboard / UX / Tag / Checklist / Activity는 전체 프로젝트를 완료한 뒤 마지막에 마무리한다. (§3.1, §4)
+Plankit은 핵심 Backend 범위까지만 먼저 끝내고 다음 프로젝트로 넘어간다. Kanban / Dashboard / UX / Tag / Checklist / Activity는 전체 프로젝트를 완료한 뒤 마지막에 마무리한다. (§3.1, §4)
 
 최종 목표는 다음과 같다.
 
@@ -221,9 +221,9 @@ Plankit 마무리 (Kanban / Dashboard / UX / Tag / Checklist / Activity)
 
 > **일반적인 웹 서비스 Backend를 설계하고 구현하는 능력을 확보한다.**
 
-Plankit를 "완벽한 서비스"로 만드는 것은 현재 목표가 아니다. 기능의 완성도가 아니라 **설계와 구현 능력**이 이 프로젝트의 산출물이다.
+Plankit을 "완벽한 서비스"로 만드는 것은 현재 목표가 아니다. 기능의 완성도가 아니라 **설계와 구현 능력**이 이 프로젝트의 산출물이다.
 
-따라서 Plankit는 두 단계로 나눠서 진행한다.
+따라서 Plankit은 두 단계로 나눠서 진행한다.
 
 ```text
 Part A (지금)
@@ -261,7 +261,7 @@ Part B (전체 프로젝트 완료 후)
 - Tag / Checklist 등 부가 기능
 - Activity / 생산성 고도화
 
-이 기능들은 현재 핵심 학습(웹 서비스 Backend 설계)에 필수적이지 않다. 전체 프로젝트를 모두 완료한 뒤 Plankit로 돌아와서 마무리한다. 상세 내용은 §4-B에 있다.
+이 기능들은 현재 핵심 학습(웹 서비스 Backend 설계)에 필수적이지 않다. 전체 프로젝트를 모두 완료한 뒤 Plankit으로 돌아와서 마무리한다. 상세 내용은 §4-B에 있다.
 
 **Frontend**
 
@@ -332,7 +332,7 @@ Multi-instance Application
 
 **학습 이유**
 
-Plankit를 여러 인스턴스로 확장하면 "어느 서버는 새 설정, 어느 서버는 옛 설정" 문제가 실제로 발생한다. 이것이 분산 환경의 첫 번째 문제다.
+Plankit을 여러 인스턴스로 확장하면 "어느 서버는 새 설정, 어느 서버는 옛 설정" 문제가 실제로 발생한다. 이것이 분산 환경의 첫 번째 문제다.
 
 **검증 방법**
 
@@ -614,13 +614,13 @@ Jenkins가 클러스터에 직접 `kubectl apply` 하지 않는다. 배포 상�
 
 **다음 연결**
 
-기존 프로젝트들을 모두 연결하여 전체 시스템을 하나의 관측 대상으로 만든다. 여기까지 오면 처음 만든 Plankit로 돌아가, 그동안 배운 것을 적용해 마무리한다.
+기존 프로젝트들을 모두 연결하여 전체 시스템을 하나의 관측 대상으로 만든다. 여기까지 오면 처음 만든 Plankit으로 돌아가, 그동안 배운 것을 적용해 마무리한다.
 
 ### 3.8 Plankit 마무리 (최종 단계)
 
 **목표**
 
-> 지금까지 배운 내용을 처음 만든 서비스에 적용하여 Plankit를 완성한다.
+> 지금까지 배운 내용을 처음 만든 서비스에 적용하여 Plankit을 완성한다.
 
 **범위**
 
@@ -634,7 +634,7 @@ Jenkins가 클러스터에 직접 `kubectl apply` 하지 않는다. 배포 상�
 
 처음부터 모든 기능을 구현하면 **기능 개발 경험으로 끝난다.**
 
-먼저 여러 프로젝트를 통해 Cache, Consistency, Event, Async Processing, Distributed Execution, Traffic Control, Observability를 학습한 다음 Plankit로 돌아와 같은 기능을 다시 설계하면, 이전과 다른 관점으로 시스템을 설계할 수 있다.
+먼저 여러 프로젝트를 통해 Cache, Consistency, Event, Async Processing, Distributed Execution, Traffic Control, Observability를 학습한 다음 Plankit으로 돌아와 같은 기능을 다시 설계하면, 이전과 다른 관점으로 시스템을 설계할 수 있다.
 
 따라서 이 단계는 "남은 기능 처리"가 아니라 **전체 학습 내용을 기존 서비스에 적용하는 최종 프로젝트**다. 같은 기능을 다르게 만들 수 있게 되었는지가 이 단계의 진짜 검증 항목이다.
 
@@ -653,7 +653,7 @@ Jenkins가 클러스터에 직접 `kubectl apply` 하지 않는다. 배포 상�
 
 ## 4. Plankit 상세 개발 순서
 
-Plankit는 **한 번에 완성하지 않는다.** 핵심 Backend 범위(Part A)를 먼저 끝내고 다음 프로젝트로 넘어간 뒤, 전체 프로젝트를 모두 완료한 다음 Plankit로 돌아와 나머지를 마무리한다(Part B).
+Plankit은 **한 번에 완성하지 않는다.** 핵심 Backend 범위(Part A)를 먼저 끝내고 다음 프로젝트로 넘어간 뒤, 전체 프로젝트를 모두 완료한 다음 Plankit으로 돌아와 나머지를 마무리한다(Part B).
 
 ```text
 [Part A] 지금 완료할 핵심 Backend 범위
@@ -684,7 +684,7 @@ F4. Activity / 생산성
 F5. UX
 ```
 
-Part A가 끝나면 Plankit는 "미완성 서비스"이지만 **학습 목표 관점에서는 완료된 상태**다. 이 시점의 판단 기준은 화면의 완성도가 아니라 §3.1의 검증 방법 통과 여부다.
+Part A가 끝나면 Plankit은 "미완성 서비스"이지만 **학습 목표 관점에서는 완료된 상태**다. 이 시점의 판단 기준은 화면의 완성도가 아니라 §3.1의 검증 방법 통과 여부다.
 
 ## 4-A. Part A — 지금 완료할 핵심 Backend 범위
 
@@ -763,7 +763,7 @@ Response DTO도 별도로 관리한다.
 
 ### Phase 1-A — Persistence 전략
 
-Plankit는 우선 **MyBatis 중심으로 구현한다.** 목표는 SQL과 DB 설계를 충분히 이해하는 것이다.
+Plankit은 우선 **MyBatis 중심으로 구현한다.** 목표는 SQL과 DB 설계를 충분히 이해하는 것이다.
 
 ```text
 Controller
@@ -1085,7 +1085,7 @@ CI/CD 자체가 이 프로젝트의 핵심 학습 목표는 아니지만, 실제
 
 **Part A 완료 시점**
 
-여기까지 끝나면 Plankit를 더 진행하지 않고 **Feature Flag Platform으로 넘어간다.** 남은 기능은 Part B에 기록되어 있으므로, 잊지 않기 위해 계속 붙잡고 있을 필요가 없다.
+여기까지 끝나면 Plankit을 더 진행하지 않고 **Feature Flag Platform으로 넘어간다.** 남은 기능은 Part B에 기록되어 있으므로, 잊지 않기 위해 계속 붙잡고 있을 필요가 없다.
 
 ## 4-B. Part B — 전체 프로젝트 완료 후 Plankit 마무리
 

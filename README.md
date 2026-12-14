@@ -85,7 +85,7 @@ Plankit
 
 전체 계획은 `dev-docs/PROJECT_ROADMAP.md`, 현재 진행 상태는 `dev-docs/CURRENT_PHASE.md`가 기준이다. 아래는 요약이며, 둘이 다르면 `CURRENT_PHASE.md`를 따른다.
 
-Plankit는 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**)를 먼저 끝내고 다음 프로젝트로 넘어간 뒤, 전체 프로젝트를 마친 후 돌아와 나머지를 마무리한다(**Part B**).
+Plankit은 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**)를 먼저 끝내고 다음 프로젝트로 넘어간 뒤, 전체 프로젝트를 마친 후 돌아와 나머지를 마무리한다(**Part B**).
 
 #### Part A — 지금 완료할 핵심 Backend 범위
 
@@ -94,7 +94,7 @@ Plankit는 한 번에 완성하지 않는다. 핵심 Backend 범위(**Part A**)�
 - [x] Phase 2 - 인증 / 인가 (Spring Security, JWT, Refresh Token, Role, Ownership)
 - [x] Phase 3 - Task 핵심 CRUD / 멤버십 / 검색 / 필터 / 정렬
 - [x] Phase 4 - Pagination / Integration Test (Testcontainers) / Docker
-- [ ] **Phase 5 - CI/CD (Jenkins / Kubernetes / Argo CD)** ← 진행 중 (로컬 클러스터 / 레지스트리 구성 완료)
+- [ ] **Phase 5 - CI/CD (Jenkins / Kubernetes / Argo CD)** ← 진행 중 (로컬 클러스터 / 레지스트리 구성 완료, 매니페스트 도구는 Kustomize 로 결정)
 
 #### Part B — 전체 프로젝트 완료 후 Plankit 마무리
 

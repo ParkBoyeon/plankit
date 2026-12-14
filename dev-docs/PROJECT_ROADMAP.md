@@ -84,7 +84,7 @@ CURRENT_PHASE.md     새로 만든다        진행 상태는 프로젝트마다
 일반적인 웹 서비스 개발 → 분산 시스템 → 이벤트 기반 시스템 → 백그라운드 처리 → 트래픽/보안 → 운영/관측 순서로 개발 역량을 확장한다.
 
 ```text
-Jira Lite (핵심 Backend 범위)
+Plankit (핵심 Backend 범위)
   ↓
 일반적인 웹 서비스 설계 / CI/CD (Jenkins / Kubernetes / Argo CD)
   ↓
@@ -112,12 +112,12 @@ Observability
   ↓
 Logs / Metrics / Tracing / Alerting / 운영
   ↓
-Jira Lite 마무리
+Plankit 마무리
   ↓
 배운 것을 처음 만든 서비스에 적용하여 완성
 ```
 
-Jira Lite는 핵심 Backend 범위까지만 먼저 끝내고 다음 프로젝트로 넘어간다. Kanban / Dashboard / UX / Tag / Checklist / Activity는 전체 프로젝트를 완료한 뒤 마지막에 마무리한다. (§3.1, §4)
+Plankit은 핵심 Backend 범위까지만 먼저 끝내고 다음 프로젝트로 넘어간다. Kanban / Dashboard / UX / Tag / Checklist / Activity는 전체 프로젝트를 완료한 뒤 마지막에 마무리한다. (§3.1, §4)
 
 최종 목표는 다음과 같다.
 
@@ -140,7 +140,7 @@ Jira Lite는 핵심 Backend 범위까지만 먼저 끝내고 다음 프로젝트
 ```
 
 ```text
-Jira Lite (핵심 Backend 범위)
+Plankit (핵심 Backend 범위)
   ↓  단일 인스턴스로는 설정/상태 공유가 안 된다
 Feature Flag Platform
   ↓  설정 변경을 동기 호출로 전파하니 느리고 실패가 전파된다
@@ -154,7 +154,7 @@ Kubernetes 확장
   ↓  전체 시스템에서 무슨 일이 일어나는지 알 수 없다
 Observability
   ↓  이제 같은 기능을 다르게 설계할 수 있다
-Jira Lite 마무리 (Kanban / Dashboard / UX / Tag / Checklist / Activity)
+Plankit 마무리 (Kanban / Dashboard / UX / Tag / Checklist / Activity)
 ```
 
 각 프로젝트 문서에는 반드시 "왜 다음 기술이 필요한가?"에 대한 답을 앞 프로젝트의 실제 측정값이나 장애 사례로 남긴다.
@@ -183,12 +183,12 @@ Jira Lite 마무리 (Kanban / Dashboard / UX / Tag / Checklist / Activity)
 
 ### 조정 기록
 
-**2026-09-22 — Kubernetes / Argo CD 를 Jira Lite Phase 5 로 당기고, CI 도구를 Jenkins 로 교체 (사용자 결정)**
+**2026-09-22 — Kubernetes / Argo CD 를 Plankit Phase 5 로 당기고, CI 도구를 Jenkins 로 교체 (사용자 결정)**
 
 ```text
 무엇을 바꿨는가   CI 도구: GitLab CI/CD → Jenkins (전 구간)
-                  CD: Jira Lite Phase 5 부터 Argo CD (GitOps) → Kubernetes
-                  Kubernetes 도입 시점: API Gateway 이후(§3.6) → Jira Lite Phase 5
+                  CD: Plankit Phase 5 부터 Argo CD (GitOps) → Kubernetes
+                  Kubernetes 도입 시점: API Gateway 이후(§3.6) → Plankit Phase 5
                   §3.6 은 "도입" 이 아니라 "다중 서비스 확장" 단계로 바뀜
                   §2 의 "해보고 싶어서는 조정 사유가 되지 않는다" 규칙을 삭제
 왜 바꿨는가       써보고 싶어서 (사용자 결정)
@@ -215,15 +215,15 @@ Jira Lite 마무리 (Kanban / Dashboard / UX / Tag / Checklist / Activity)
 
 ## 3. 프로젝트별 상세
 
-### 3.1 Jira Lite (핵심 Backend 범위)
+### 3.1 Plankit (핵심 Backend 범위)
 
 **1차 목표**
 
 > **일반적인 웹 서비스 Backend를 설계하고 구현하는 능력을 확보한다.**
 
-Jira Lite를 "완벽한 서비스"로 만드는 것은 현재 목표가 아니다. 기능의 완성도가 아니라 **설계와 구현 능력**이 이 프로젝트의 산출물이다.
+Plankit을 "완벽한 서비스"로 만드는 것은 현재 목표가 아니다. 기능의 완성도가 아니라 **설계와 구현 능력**이 이 프로젝트의 산출물이다.
 
-따라서 Jira Lite는 두 단계로 나눠서 진행한다.
+따라서 Plankit은 두 단계로 나눠서 진행한다.
 
 ```text
 Part A (지금)
@@ -261,7 +261,7 @@ Part B (전체 프로젝트 완료 후)
 - Tag / Checklist 등 부가 기능
 - Activity / 생산성 고도화
 
-이 기능들은 현재 핵심 학습(웹 서비스 Backend 설계)에 필수적이지 않다. 전체 프로젝트를 모두 완료한 뒤 Jira Lite로 돌아와서 마무리한다. 상세 내용은 §4-B에 있다.
+이 기능들은 현재 핵심 학습(웹 서비스 Backend 설계)에 필수적이지 않다. 전체 프로젝트를 모두 완료한 뒤 Plankit으로 돌아와서 마무리한다. 상세 내용은 §4-B에 있다.
 
 **Frontend**
 
@@ -332,7 +332,7 @@ Multi-instance Application
 
 **학습 이유**
 
-Jira Lite를 여러 인스턴스로 확장하면 "어느 서버는 새 설정, 어느 서버는 옛 설정" 문제가 실제로 발생한다. 이것이 분산 환경의 첫 번째 문제다.
+Plankit을 여러 인스턴스로 확장하면 "어느 서버는 새 설정, 어느 서버는 옛 설정" 문제가 실제로 발생한다. 이것이 분산 환경의 첫 번째 문제다.
 
 **검증 방법**
 
@@ -509,7 +509,7 @@ Kubernetes Service / Ingress
   → 선택된 서비스의 어느 Pod로 보낼 것인가 (인스턴스 단위 트래픽 분산)
 ```
 
-Gateway가 개별 Pod 목록을 직접 관리하지 않는다. Gateway는 서비스 단위까지만 알고, 그 아래 분산은 Kubernetes Service에 위임한다. Kubernetes는 Jira Lite Phase 5부터 이미 있으므로 이 경계를 처음부터 지킨다.
+Gateway가 개별 Pod 목록을 직접 관리하지 않는다. Gateway는 서비스 단위까지만 알고, 그 아래 분산은 Kubernetes Service에 위임한다. Kubernetes는 Plankit Phase 5부터 이미 있으므로 이 경계를 처음부터 지킨다.
 
 **학습 이유**
 
@@ -534,7 +534,7 @@ Gateway가 개별 Pod 목록을 직접 관리하지 않는다. Gateway는 서비
 
 **전제**
 
-Kubernetes와 Argo CD는 **Jira Lite Phase 5에서 단일 서비스로 이미 도입했다** (§2 조정 기록 2026-09-22). 이 단계는 처음 배우는 단계가 아니라, **API Gateway 단계에서 서비스가 실제로 여러 개가 된 이후** 기존 클러스터와 GitOps 구조를 다중 서비스로 확장하는 단계다.
+Kubernetes와 Argo CD는 **Plankit Phase 5에서 단일 서비스로 이미 도입했다** (§2 조정 기록 2026-09-22). 이 단계는 처음 배우는 단계가 아니라, **API Gateway 단계에서 서비스가 실제로 여러 개가 된 이후** 기존 클러스터와 GitOps 구조를 다중 서비스로 확장하는 단계다.
 
 ```text
 Git Repository (manifest)
@@ -614,13 +614,13 @@ Jenkins가 클러스터에 직접 `kubectl apply` 하지 않는다. 배포 상�
 
 **다음 연결**
 
-기존 프로젝트들을 모두 연결하여 전체 시스템을 하나의 관측 대상으로 만든다. 여기까지 오면 처음 만든 Jira Lite로 돌아가, 그동안 배운 것을 적용해 마무리한다.
+기존 프로젝트들을 모두 연결하여 전체 시스템을 하나의 관측 대상으로 만든다. 여기까지 오면 처음 만든 Plankit으로 돌아가, 그동안 배운 것을 적용해 마무리한다.
 
-### 3.8 Jira Lite 마무리 (최종 단계)
+### 3.8 Plankit 마무리 (최종 단계)
 
 **목표**
 
-> 지금까지 배운 내용을 처음 만든 서비스에 적용하여 Jira Lite를 완성한다.
+> 지금까지 배운 내용을 처음 만든 서비스에 적용하여 Plankit을 완성한다.
 
 **범위**
 
@@ -634,7 +634,7 @@ Jenkins가 클러스터에 직접 `kubectl apply` 하지 않는다. 배포 상�
 
 처음부터 모든 기능을 구현하면 **기능 개발 경험으로 끝난다.**
 
-먼저 여러 프로젝트를 통해 Cache, Consistency, Event, Async Processing, Distributed Execution, Traffic Control, Observability를 학습한 다음 Jira Lite로 돌아와 같은 기능을 다시 설계하면, 이전과 다른 관점으로 시스템을 설계할 수 있다.
+먼저 여러 프로젝트를 통해 Cache, Consistency, Event, Async Processing, Distributed Execution, Traffic Control, Observability를 학습한 다음 Plankit으로 돌아와 같은 기능을 다시 설계하면, 이전과 다른 관점으로 시스템을 설계할 수 있다.
 
 따라서 이 단계는 "남은 기능 처리"가 아니라 **전체 학습 내용을 기존 서비스에 적용하는 최종 프로젝트**다. 같은 기능을 다르게 만들 수 있게 되었는지가 이 단계의 진짜 검증 항목이다.
 
@@ -651,9 +651,9 @@ Jenkins가 클러스터에 직접 `kubectl apply` 하지 않는다. 배포 상�
 
 상세 Phase는 §4-B에 있다.
 
-## 4. Jira Lite 상세 개발 순서
+## 4. Plankit 상세 개발 순서
 
-Jira Lite는 **한 번에 완성하지 않는다.** 핵심 Backend 범위(Part A)를 먼저 끝내고 다음 프로젝트로 넘어간 뒤, 전체 프로젝트를 모두 완료한 다음 Jira Lite로 돌아와 나머지를 마무리한다(Part B).
+Plankit은 **한 번에 완성하지 않는다.** 핵심 Backend 범위(Part A)를 먼저 끝내고 다음 프로젝트로 넘어간 뒤, 전체 프로젝트를 모두 완료한 다음 Plankit으로 돌아와 나머지를 마무리한다(Part B).
 
 ```text
 [Part A] 지금 완료할 핵심 Backend 범위
@@ -672,7 +672,7 @@ Jira Lite는 **한 번에 완성하지 않는다.** 핵심 Backend 범위(Part A
         ⋯ Feature Flag → Webhook → Job Scheduler
           → API Gateway → Kubernetes 확장 → Observability ⋯
 
-[Part B] 전체 프로젝트 완료 후 Jira Lite 마무리
+[Part B] 전체 프로젝트 완료 후 Plankit 마무리
 F1. Tag / Checklist
         ↓
 F2. Kanban DnD
@@ -684,7 +684,7 @@ F4. Activity / 생산성
 F5. UX
 ```
 
-Part A가 끝나면 Jira Lite는 "미완성 서비스"이지만 **학습 목표 관점에서는 완료된 상태**다. 이 시점의 판단 기준은 화면의 완성도가 아니라 §3.1의 검증 방법 통과 여부다.
+Part A가 끝나면 Plankit은 "미완성 서비스"이지만 **학습 목표 관점에서는 완료된 상태**다. 이 시점의 판단 기준은 화면의 완성도가 아니라 §3.1의 검증 방법 통과 여부다.
 
 ## 4-A. Part A — 지금 완료할 핵심 Backend 범위
 
@@ -754,7 +754,7 @@ Response DTO도 별도로 관리한다.
 
 **Structured Logging / Request ID**
 
-§5가 Jira Lite에 요구하는 최소 관측 항목을 이 Phase에서 함께 넣는다. 예외 처리·응답 형식과 같은 층의 작업이고, 뒤에서 소급 적용하면 이미 만들어진 엔드포인트를 전부 고쳐야 하기 때문이다.
+§5가 Plankit에 요구하는 최소 관측 항목을 이 Phase에서 함께 넣는다. 예외 처리·응답 형식과 같은 층의 작업이고, 뒤에서 소급 적용하면 이미 만들어진 엔드포인트를 전부 고쳐야 하기 때문이다.
 
 - 요청 1건에 Request ID를 부여하고 응답·로그에서 추적 가능하게 한다.
 - 로그를 문자열 연결이 아니라 구조화된 형태로 남긴다.
@@ -763,7 +763,7 @@ Response DTO도 별도로 관리한다.
 
 ### Phase 1-A — Persistence 전략
 
-Jira Lite는 우선 **MyBatis 중심으로 구현한다.** 목표는 SQL과 DB 설계를 충분히 이해하는 것이다.
+Plankit은 우선 **MyBatis 중심으로 구현한다.** 목표는 SQL과 DB 설계를 충분히 이해하는 것이다.
 
 ```text
 Controller
@@ -1085,9 +1085,9 @@ CI/CD 자체가 이 프로젝트의 핵심 학습 목표는 아니지만, 실제
 
 **Part A 완료 시점**
 
-여기까지 끝나면 Jira Lite를 더 진행하지 않고 **Feature Flag Platform으로 넘어간다.** 남은 기능은 Part B에 기록되어 있으므로, 잊지 않기 위해 계속 붙잡고 있을 필요가 없다.
+여기까지 끝나면 Plankit을 더 진행하지 않고 **Feature Flag Platform으로 넘어간다.** 남은 기능은 Part B에 기록되어 있으므로, 잊지 않기 위해 계속 붙잡고 있을 필요가 없다.
 
-## 4-B. Part B — 전체 프로젝트 완료 후 Jira Lite 마무리
+## 4-B. Part B — 전체 프로젝트 완료 후 Plankit 마무리
 
 이 단계는 **Feature Flag → Webhook → Job Scheduler → API Gateway → Kubernetes 확장 → Observability를 모두 완료한 이후**에 진행한다.
 
@@ -1249,7 +1249,7 @@ DONE
 
 Observability 프로젝트는 최종적으로 별도로 진행하지만, 이전 프로젝트부터 조금씩 도입한다. 각 프로젝트에서 최소한 다음은 남긴다.
 
-### Jira Lite
+### Plankit
 
 ```text
 Structured Logging
@@ -1633,14 +1633,14 @@ After
 현재 Phase에서 필요하지 않은 기술을 다음 Phase를 위해 미리 구현하지 않는다.
 
 ```text
-Jira Lite에서
+Plankit에서
 Redis
 Message Broker
 Gateway
 Distributed Lock
 ```
 
-등을 단순히 미래를 대비한다는 이유로 미리 넣지 않는다. (Kubernetes / Argo CD는 §2 조정 기록에 따라 Jira Lite Phase 5에서 도입한다. 그 전 Phase에서 선행 도입하지 않는다.)
+등을 단순히 미래를 대비한다는 이유로 미리 넣지 않는다. (Kubernetes / Argo CD는 §2 조정 기록에 따라 Plankit Phase 5에서 도입한다. 그 전 Phase에서 선행 도입하지 않는다.)
 
 각 기술은 **문제가 발생했을 때 도입한다.**
 
@@ -1658,7 +1658,7 @@ Distributed Lock
 
 실무에서 널리 사용되는 기술을 기준으로 정리하되, **도입 시점은 §9 원칙을 따른다.** 아래 표의 "도입 시점"보다 먼저 도입하지 않는다.
 
-### 10.1 Jira Lite에서 사용하는 스택
+### 10.1 Plankit에서 사용하는 스택
 
 | 영역 | 기술 | 비고 |
 | --- | --- | --- |
@@ -1704,10 +1704,10 @@ Distributed Lock
 배포 파이프라인은 다음과 같이 두 단계로 나뉜다.
 
 ```text
-[Jira Lite Phase 4 까지]
+[Plankit Phase 4 까지]
 로컬 Docker Compose (배포 파이프라인 없음)
 
-[Jira Lite Phase 5 이후 — 모든 프로젝트]
+[Plankit Phase 5 이후 — 모든 프로젝트]
 Jenkins (CI: build / test / image push / manifest 갱신)
         ↓
 Argo CD (CD: Git 상태를 Kubernetes 클러스터에 sync)
@@ -1833,7 +1833,7 @@ Backend에서 Claude Code가 코드를 작성하는 경우는 내가 명시적�
 이 로드맵의 최종 목표는 프로젝트 개수를 늘리는 것이 아니다. 다음과 같은 역량을 단계적으로 확보한다.
 
 ```text
-Jira Lite (핵심 Backend 범위)
+Plankit (핵심 Backend 범위)
 → 일반적인 웹 서비스 Backend 설계 / Jenkins · Argo CD · Kubernetes 배포
 
 Feature Flag
@@ -1854,7 +1854,7 @@ Kubernetes 확장
 Observability
 → Logs / Metrics / Tracing / Operations
 
-Jira Lite 마무리
+Plankit 마무리
 → 배운 것을 처음 만든 서비스에 적용해 완성
 ```
 
